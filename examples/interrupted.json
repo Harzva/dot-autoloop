@@ -1,0 +1,11 @@
+{
+  "host": "chat",
+  "max_parallel_tasks": 2,
+  "tasks": [
+    {"id": "scope", "title": "确认项目范围", "state": "verified", "evidence": "示例 · 项目说明已核对", "resources": {"source": "read"}},
+    {"id": "build", "title": "生成预览", "state": "uncertain", "request_id": "example-run-01", "deps": ["scope"], "resources": {"source": "write"}},
+    {"id": "check", "title": "核对预览结果", "state": "pending", "deps": ["build"], "resources": {"source": "read"}},
+    {"id": "retry", "title": "重新构建同一目录", "state": "pending", "resources": {"source": "write"}},
+    {"id": "docs", "title": "检查独立说明目录", "state": "pending", "resources": {"manual": "read"}}
+  ]
+}

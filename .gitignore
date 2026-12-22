@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.dotloop/
+.env
+.env.*
+*.local.*
+auth.json
+config.jsonc
+*.log
+*.pem
+*.key
+*.sqlite*
+dot-probe-*.txt

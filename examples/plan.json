@@ -1,0 +1,9 @@
+{
+  "host": "chat",
+  "max_parallel_tasks": 1,
+  "tasks": [
+    {"id": "inspect", "title": "核对项目入口", "state": "pending", "resources": {"project": "read"}},
+    {"id": "skill", "title": "检查 Dot 技能", "state": "pending", "deps": ["inspect"], "resources": {"project": "read"}},
+    {"id": "verify", "title": "复核文件与指令", "state": "pending", "deps": ["skill"], "resources": {"project": "read"}}
+  ]
+}

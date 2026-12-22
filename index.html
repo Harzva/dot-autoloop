@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Dot AutoLoop · 协作指令与进度</title>
+<style>
+:root{color-scheme:light dark;--page:#fff;--ink:#202123;--text:#4e5052;--muted:#646669;--soft:#f7f8f9;--line:#e8e9eb;--hover:#f3f3f3;--cta:#191c1d;--invert:#fff;--blue:#3456bd;--bad:#ae3421;--on:#eeefef}
+@media(prefers-color-scheme:dark){:root{--page:#111315;--ink:#fafafc;--text:#d9dbdf;--muted:#aeb2ba;--soft:#1b1e22;--on:#32363d;--line:#303339;--hover:#262a30;--cta:#eceef1;--invert:#121416;--blue:#a2bcff;--bad:#ffad96}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--text);background:var(--page)}
+header,main,footer{width:min(1060px,90%);margin:auto}
+header,nav,.row,.brand,.status,button,.fileLabel{display:flex;align-items:center}
+header,.row{justify-content:space-between;gap:12px}
+header{padding:26px 0;border-bottom:1px solid var(--line)}
+.brand{gap:10px;letter-spacing:-.6px;font-size:20px;font-weight:690;color:var(--ink)}
+.brand svg{color:var(--blue)}
+.status{gap:7px;font-size:14px;color:var(--muted)}
+nav{gap:5px}
+button,.fileLabel,input,textarea,select{font:inherit;color:var(--ink);border:0;box-shadow:none}
+button,.fileLabel{justify-content:center;cursor:pointer;min-height:44px;gap:7px;font-size:15px;font-weight:540;background:transparent;padding:8px 14px;border-radius:8px}
+button:hover,.fileLabel:hover{background:var(--hover)}
+button[aria-pressed=true]{color:var(--ink);background:var(--on);font-weight:650}
+button[aria-pressed=true]::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--blue)}
+:focus-visible,.fileLabel:focus-within{outline:3px solid var(--blue);outline-offset:3px}
+h1,h2,p{margin:0}h1,h2,label,legend,strong{color:var(--ink)}
+h1{font-size:clamp(27px,4vw,37px);line-height:1.28;font-weight:660;letter-spacing:-1px}
+h2{font-size:18px;font-weight:630}
+.intro{margin:44px 0 32px}.intro p{margin-top:9px;color:var(--muted);font-size:15px}
+.columns{display:grid;grid-template-columns:42% 1fr;gap:8%;align-items:start}
+section,aside,.columns>*{min-width:0}
+label,legend{display:block;font-weight:570;font-size:15px;margin-bottom:9px}
+fieldset{margin:0;padding:0;border:0;min-width:0}legend{padding:0}
+input,select,textarea,.seg{display:block;border-radius:9px;background:var(--soft);padding:11px 14px;width:100%;line-height:1.6;min-width:0}
+textarea{resize:vertical;min-height:96px;display:block}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
+.seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px}
+.seg button{padding:6px 1px;gap:4px}
+.form{display:grid;gap:23px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+.help,footer,.sub{font-size:14px;color:var(--muted)}
+.help{margin-top:7px} .sub{margin-top:13px}
+#preview{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:19px;font-size:16px;line-height:1.76;color:var(--text);user-select:text}
+.primary,.primary:hover{background:var(--cta);color:var(--invert);padding:10px 18px}
+.primary:hover{opacity:.86}
+#feedback{font-size:14px;color:var(--blue);margin-top:12px;min-height:23px}
+.error,#feedback.error{color:var(--bad)}
+button:disabled{cursor:default;opacity:.55}
+footer{margin-top:52px;padding:20px 0 34px;border-top:1px solid var(--line)}
+[hidden]{display:none!important}
+#board .intro{margin-bottom:20px}
+#board .actions,.actions>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#board .actions{justify-content:space-between;gap:12px;margin:25px 0}
+.fileLabel{margin:0;background:var(--cta);color:var(--invert);position:relative}
+.fileLabel:hover{background:var(--cta);opacity:.86}
+#file{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+#summary{margin-top:32px}
+#summary strong{font-size:23px;font-weight:640}
+#rail{height:6px;border-radius:6px;background:var(--on);margin:13px 0 18px;overflow:hidden}
+#rail div{height:100%;background:var(--blue)}
+.task{border-bottom:1px solid var(--line);display:grid;grid-template-columns:40px 1.5fr 1fr 1fr;gap:14px;align-items:baseline;padding:17px 0;overflow-wrap:anywhere}
+.task .num,.task .rel,code{font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}
+.task .label{font-weight:560;color:var(--ink)}
+.task .ready{color:var(--blue);font-weight:610}
+.task .warn{color:var(--bad)}
+#note{margin-top:22px;overflow-wrap:anywhere}
+details{margin-top:22px}summary{cursor:pointer;min-height:44px;padding:8px 0;color:var(--ink)}
+@media(max-width:850px){.columns{grid-template-columns:1fr 1fr;gap:5%}.status{display:none}.seg button{font-size:14px}.pair{gap:12px}.intro{margin-top:33px}.primary{padding:9px 13px}}
+@media(max-width:700px){header{padding:17px 0;flex-wrap:wrap}.brand{font-size:18px;gap:6px}.brand svg{width:26px}nav{gap:0}nav button{padding:6px 9px;font-size:14px}.columns{display:block}aside{margin-top:28px}.form{gap:19px}.intro{margin:25px 0 23px}.task{grid-template-columns:25px 1fr auto;gap:6px 9px}.rel{grid-column:2/-1}.rel:empty{display:none}footer{margin-top:30px}#board .actions{margin:18px 0}.task .state{font-size:14px}}
+@media(max-width:370px){header{gap:8px}.brand{font-size:16px}.brand svg{width:22px}nav button{padding:6px}button[aria-pressed=true]::before{display:none}.pair{grid-template-columns:1fr}.seg button{font-size:14px}.task{grid-template-columns:22px 1fr}.task .state{grid-column:2}.intro h1{font-size:25px}}
+@media(forced-colors:active){button[aria-pressed=true]{text-decoration:underline}button,.fileLabel,select,input,textarea{border:1px solid ButtonText}#rail div{background:Highlight}}
+</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg width="33" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>Dot AutoLoop</div>
+<nav aria-label="页面"><button id="editTab" aria-pressed="true" aria-controls="editor">写指令</button><button id="viewTab" aria-pressed="false" aria-controls="board">看进度</button></nav>
+<div class="status"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>本地处理 · 不联网</div>
+</header>
+<main>
+<section id="editor" aria-labelledby="writeTitle">
+<div class="intro"><h1 id="writeTitle">让 Dot 接着做</h1><p>在电脑上打开 ChatGPT，点进 Dot 的个人页，允许访问这台电脑。</p></div>
+<div class="columns">
+<div class="form">
+<fieldset><legend>任务方式</legend>
+<div class="seg" id="modes">
+<button data-mode="probe" aria-pressed="true">试读</button><button data-mode="run" aria-pressed="false">推进</button>
+<button data-mode="resume" aria-pressed="false">恢复</button><button data-mode="schedule" aria-pressed="false">定时</button><button data-mode="pause" aria-pressed="false">暂停</button>
+</div></fieldset>
+<div id="projectField"><label for="project">项目目录</label>
+<input id="project" placeholder="~/Projects/dot-autoloop" spellcheck="false" autocomplete="off">
+<p class="help">填写这台电脑上已存在的项目路径。</p></div>
+<div id="goalField"><label id="goalLabel" for="goal">任务与验收标准</label>
+<textarea id="goal" rows="3" placeholder="例如，修复导出空行的问题，用现有样例验证结果。"></textarea></div>
+<div id="scheduleField" hidden><label for="schedule">时间、时区与截止条件</label>
+<textarea id="schedule" rows="2" placeholder="例如，北京时间明天 9 点起每小时一次，18 点或全部通过时结束。"></textarea></div>
+<div id="paceField"><label for="pace">反馈节奏</label><select id="pace"><option value="fast">高频更新</option><option value="normal">常规更新</option><option value="milestone">只报里程碑</option></select></div>
+<p class="help" id="hint"></p>
+</div>
+<aside aria-label="预览">
+<div class="row"><h2>指令预览</h2><button class="primary" id="copy"><svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>复制指令</button></div>
+<div id="preview" tabindex="0"></div>
+<p id="feedback" role="status"></p>
+</aside>
+</div>
+</section>
+<section id="board" hidden aria-labelledby="boardTitle">
+<div class="intro"><h1 id="boardTitle">任务进度</h1><p>查看某一刻的计划与占用。导入快照不会执行任务，也不会连接你的会话。</p></div>
+<div class="actions"><div><button id="sample" aria-pressed="true">中断示例</button><button id="clear">清空</button></div>
+<label class="fileLabel">导入 JSON 快照<input id="file" type="file" accept=".json,application/json"></label></div>
+<p id="fileMessage" role="status"></p>
+<div id="summary" hidden><div class="row"><strong id="count"></strong><span class="help" id="source"></span></div>
+<div id="rail"><div></div></div><div id="tasks"></div><p id="note"></p></div>
+<details><summary>如何生成快照？</summary>
+<p>在仓库里运行以下命令，再导入生成的文件。替换计划路径即可查看自己的任务。快照保留任务标题和标识，请勿在这些字段里放入秘密。</p>
+<p class="sub"><code>python3 -B dotloop.py next examples/interrupted.json --json &gt; progress.local.json</code></p>
+</details>
+</section>
+</main>
+<footer>复制后发给 Dot 才会执行。此页不访问项目，也不创建定时任务。</footer>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const example = {"host":"chat","mode":"plan_only","dispatched":false,"max_parallel_tasks":2,"ready_batch":["docs"],"reserved":["build"],"waiting":[{"id":"check","reason":"dependencies","owners":["build"]},{"id":"retry","reason":"resource_conflict","owners":["build"]}],"provider_load":{},"tasks":[{"id":"scope","title":"确认项目范围","state":"verified"},{"id":"build","title":"生成预览","state":"uncertain"},{"id":"check","title":"核对预览结果","state":"pending"},{"id":"retry","title":"重新构建同一目录","state":"pending"},{"id":"docs","title":"检查独立说明目录","state":"pending"}]};
+const pace = {
+  fast:'开工、读通目录、阶段完成和遇到阻塞时马上简报。有新进展且界面允许时，争取每 30–60 秒更新一句。',
+  normal:'开工、阶段完成和遇到阻塞时简报。有持续进展且界面允许时，约 1–2 分钟更新一次。',
+  milestone:'只在关键里程碑、需要我决定或任务结束时汇报。'
+};
+let mode='probe', generation=0;
+const hints = {
+  schedule:'发送前确认时间和结束条件。创建后在 Dot 的活动页核对下次运行时间。',
+  probe:'试读不会改文件。要验证是否读到了本机，可以用仓库里的 probe.py。',
+  run:'根据实际结果进入下一步。遇到权限、发布或不可逆操作时仍需确认。',
+  resume:'请在原对话中使用，保留原执行者和请求标识。无需在这里粘贴任何凭据。',
+  pause:'在原对话中发送。暂停新步骤后，已启动的进程可能仍在运行。'
+};
+function editor(active){
+  get('editor').hidden=!active; get('board').hidden=active;
+  get('editTab').setAttribute('aria-pressed',String(active));
+  get('viewTab').setAttribute('aria-pressed',String(!active));
+}
+get('editTab').onclick=()=>editor(true); get('viewTab').onclick=()=>editor(false);
+function feedback(text,error=false){
+  get('feedback').textContent=text;get('feedback').className=error?'error':'';
+}
+function redraw(){
+  generation++;feedback('');
+  const pause=mode==='pause', probe=mode==='probe', resume=mode==='resume';
+  const scheduled=mode==='schedule';
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+  get('projectField').hidden=pause; get('goalField').hidden=mode!=='run'&&!scheduled;
+  get('scheduleField').hidden=!scheduled; get('paceField').hidden=probe||pause||scheduled;
+  get('hint').textContent=hints[mode];
+  const project=get('project').value.trim()||'项目目录';
+  const goal=get('goal').value.trim()||'〈请填入任务与验收标准〉';
+  const scope='请在我已连接的电脑上打开「'+project+'」';
+  const schedule=get('schedule').value.trim()||'〈请填写时间、时区及截止条件〉';
+  const step='每步核验后直接继续。遇到阻塞先做独立项，状态不明的任务不要重启。';
+  const end='完成、我叫停、预算耗尽或全部受阻时，交付结果和未完成项。';
+  let lines;
+  if(pause) lines=['请暂停当前任务和关联的定时安排。停止派发新步骤，保留检查点。告诉我哪些已暂停、哪些仍在运行，以及如何恢复。'];
+  else if(probe) lines=[scope+'，只读 README.md 前三行，告诉我标题后停止。若读不到，请说明原因。'];
+  else if(scheduled) lines=[scope+'，为以下任务设置定时检查。',goal,schedule,'先核对是否已有同一安排，确认后告诉我下次运行时间。每轮先读原进度，已有任务在跑就不重复启动。只汇报新增结果、证据和阻塞。达到截止条件后停止并核实，若需我手动暂停请说明。'];
+  else {
+    const first=resume?'请在原电脑、原任务中恢复「'+project+'」。先核对检查点、在途操作与实际文件，跳过已经验证且没有变化的步骤。':scope+'，完成以下任务。\n'+goal;
+    lines=[first,step,pace[get('pace').value]+'用简短清单展示证据和下一步，有成果时附真实预览，需要我决定时给出选项。',end];
+  }
+  get('preview').textContent=lines.join('\n\n');
+}
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{mode=b.dataset.mode;redraw()});
+for (const id of ['project','goal','schedule','pace']) get(id).oninput=redraw;
+function invalid(field,text){feedback(text,true);get(field).focus()}
+get('copy').onclick=async()=>{
+  const project=get('project').value.trim();
+  if(mode!=='pause'){
+    const home=project.startsWith('~/'), absolute=project.startsWith('/')||/^[A-Za-z]:[\\/]/.test(project);
+    const parts=project.split(/[\\/]/).filter(Boolean);
+    if(!(home||absolute)||parts.length<2||parts.includes('..')||parts.includes('.')||/^(?:\/Users|\/home|\/Volumes)\/[^/]+\/?$/.test(project))
+      return invalid('project','请填写已授权的具体项目路径。');
+    if((mode==='run'||mode==='schedule')&&!get('goal').value.trim())return invalid('goal','请写明目标和验收标准。');
+    if(mode==='schedule'&&!get('schedule').value.trim())return invalid('schedule','请写明时间、时区和结束条件。');
+  }
+  const current=generation;
+  try {
+    await navigator.clipboard.writeText(get('preview').textContent);
+    if(current===generation)feedback('已复制，核对后粘贴到 Dot 对话中。');
+  } catch {
+    if(current!==generation)return;
+    const range=document.createRange(); range.selectNodeContents(get('preview'));
+    const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    feedback('浏览器未允许自动复制。已选中指令，请手动复制。',true);
+  }
+};
+redraw();
+</script>
+<script>
+const statuses={verified:'已核验',paused:'已暂停',submitted:'已提交',running:'执行中',dispatching:'派发中',uncertain:'需核对',blocked_uncertain_dispatch:'需核对',blocked:'受阻',dependency_blocked:'依赖受阻',failed:'失败'};
+const reasons={dependencies:'等待依赖',resource_conflict:'资源占用',provider_capacity_unknown:'容量未知',provider_capacity:'执行端已满',task_capacity:'并发已满'};
+const live=['uncertain','blocked_uncertain_dispatch','dispatching','submitted','running'];
+const has=(obj,key)=>typeof key==='string' && Object.prototype.hasOwnProperty.call(obj,key);
+let loadNumber=0;
+function assertOK(condition){if(!condition)throw new Error('invalid')}
+function validate(view){
+  assertOK(view && view.mode==='plan_only'&&view.host==='chat'&&view.dispatched===false);
+  for(const key of ['tasks','ready_batch','reserved','waiting'])assertOK(Array.isArray(view[key])&&view[key].length<=256);
+  assertOK(view.tasks.length>0);
+  const keys=new Set();
+  for(const t of view.tasks){
+    assertOK(typeof t.id==='string'&&/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(t.id)&&!keys.has(t.id));
+    assertOK(t.state==='pending'||has(statuses,t.state));
+    assertOK(t.title===undefined||(typeof t.title==='string'&&t.title.trim()&&[...t.title].length<=160));
+    keys.add(t.id);
+  }
+  const group=[...view.ready_batch,...view.reserved,...view.waiting.map(w=>w.id)];
+  assertOK(new Set(group).size===group.length && group.every(k=>keys.has(k)));
+  for(const w of view.waiting)assertOK(has(reasons,w.reason)&&Array.isArray(w.owners)&&w.owners.length<=256&&w.owners.every(k=>keys.has(k)));
+  for(const t of view.tasks){
+    assertOK(live.includes(t.state)===view.reserved.includes(t.id));
+    assertOK((t.state==='pending')===(view.ready_batch.includes(t.id)||view.waiting.some(w=>w.id===t.id)));
+  }
+}
+function reset(text='',error=false){
+  get('tasks').replaceChildren();get('summary').hidden=true;
+  get('sample').setAttribute('aria-pressed','false');
+  get('fileMessage').textContent=text;get('fileMessage').className=error?'error':'help';
+}
+function show(view,sample=false){
+  validate(view);
+  reset();get('summary').hidden=false;get('sample').setAttribute('aria-pressed',String(sample));
+  const total=view.tasks.length, done=view.tasks.filter(t=>t.state==='verified').length;
+  get('count').textContent='已核验 '+done+' / '+total;
+  get('source').textContent=sample?'示例数据 · 未派发':'文件快照 · 未派发';
+  get('rail').firstElementChild.style.width=(done/total*100)+'%';
+  view.tasks.forEach((t,i)=>{
+    const row=document.createElement('div');row.className='task';
+    const w=view.waiting.find(w=>w.id===t.id);
+    const status=w?reasons[w.reason]:t.state==='pending'?'可继续':statuses[t.state];
+    const add=(cls,text)=>{const node=document.createElement('span');node.className=cls;node.textContent=text;row.append(node)};
+    add('num',String(i+1).padStart(2,'0'));add('label',t.title||t.id);
+    add('state'+(status==='可继续'?' ready':['需核对','失败','受阻'].includes(status)?' warn':''),status);
+    add('rel',w&&w.owners.length?'等待 '+w.owners.join(', '):t.id);
+    get('tasks').append(row);
+  });
+  const waiting=view.reserved.length?'先按原请求核对 '+view.reserved.join('、')+'，保留已占用资源。':'';
+  const next=view.ready_batch.length?'可继续的候选任务为 '+view.ready_batch.join('、')+'。':done===total?'快照中所有任务已标记通过，交付前请复核产物。':'暂无可继续的任务，请核对依赖、权限或容量。';
+  get('note').textContent=waiting+next;
+}
+get('file').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  e.target.value=''; const current=++loadNumber;
+  reset('正在读取本地文件…');
+  try{
+    assertOK(file.size<=1024*1024);
+    const data=JSON.parse(await file.text());
+    if(current===loadNumber)show(data);
+  }catch{if(current===loadNumber)reset('无法导入。请选择 dotloop.py next 生成的 JSON 快照，大小不超过 1 MiB。',true)}
+};
+get('clear').onclick=()=>{loadNumber++;reset('没有快照。可导入文件，或重新打开中断示例。')};
+get('sample').onclick=()=>{loadNumber++;show(example,true)};
+show(example,true);
+</script>
+</body>
+</html>
