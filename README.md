@@ -1,15 +1,49 @@
 # Dot AutoLoop
 
-让 Dot 在你的电脑上读项目、接着做、及时汇报，断了也知道从哪里恢复。
+让 Dot 读取你授权的本机项目，按验收结果接着做。选好反馈节奏，在同一个任务里看进度、恢复中断或定时复查。
 
-[下载 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip) · [直接复制指令](docs/prompts.md) · [本机访问与定时任务](docs/native.md) · [可选的本地工具](docs/tools.md)
+**[打开交互图谱](https://harzva.github.io/dot-autoloop/story.html) · [在线写指令](https://harzva.github.io/dot-autoloop/) · [下载离线 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)**
 
-![Dot 个人页的活动、文件和自定义入口，取自真实界面](docs/screens/activity.png)
+[![Harzva 的六项目图谱，点开查看每个项目的原始截图和检查点](docs/screens/atlas.png)](https://harzva.github.io/dot-autoloop/story.html)
+
+## 从第 93 篇到第 110 篇，Dot 中间做了什么？
+
+12 月 17 日 04:53，Harzva 的 Dot 在对话里报回第 93 篇中文解读。次日 16:50，活动页显示已经写到第 110 篇。打开本机清单，110 篇未发布稿件各有一份 Markdown 和一份 HTML。
+
+这个项目留下了 **100 个检查点，首尾相隔 199 小时 59 分**。两次记录的典型间隔是 2 小时，中间包含等待。点开[时间线](https://harzva.github.io/dot-autoloop/story.html#timeline)，能查到每一天的记录时间。
+
+同一轮汇报还列出了另外五个项目。WeMediaBot 分成发布核对和版本验收两条线，所以合计 **6 个项目、7 条 AutoLoop**。小蜘蛛在约 36 小时内新增 1,587 张目录卡。BotStudio 通过 16 项验收，第 17 项卡在登录。
+
+<details>
+<summary>看聊天和活动原图，核对两天的变化</summary>
+
+![12 月 17 日的消息，从第 93 篇到第 95 篇及六项目汇报](docs/screens/dot-report.png)
+
+![12 月 18 日活动列表中的七条任务](docs/screens/dot-day18.png)
+
+![AAAI 任务更新至第 110 篇](docs/screens/dot-paper.png)
+
+</details>
+
+### 模型与 Token
+
+PaperFigure 的聊天记录提到 GPT-6.3 Astra。音频库另有 67 条 CodeBuddy 合成草稿回执，回答模型标识为 `hy4-flash-free`。其他项目的底层模型未确认。[查看模型依据与两组对照](https://harzva.github.io/dot-autoloop/story.html#tokens)
+
+把[六项目汇报](evidence/chat.txt)改写成[交接摘要](evidence/short.txt)，首条输入从 406 缩到 185 Token，少读 **54.4%**。论文项目的 100 个检查点全文为 10,902 Token，[交接摘要](evidence/brief.txt)为 182 Token，少读 **98.3%**。摘要省略了细节，后续补读需另计。缺少完整账单，无法推算实际累计节省量。[数据和复算方法](evidence/README.md)
+
+### Harzva 如何交给 Otis？
+
+旧账号先停写，新账号重新授权并试读，核对最新进度后再逐条恢复。这里提供[七条任务的交接清单和回退办法](docs/handoff.md)，也能[直接复制一份交接摘要](https://harzva.github.io/dot-autoloop/story.html#handoff)。此处演示操作方法，未确认两个账号已完成切换。
 
 ## 第一次用
 
+[直接复制指令](docs/prompts.md) · [本机访问与定时任务](docs/native.md) · [可选的本地工具](docs/tools.md)
+
+![Dot 个人页的活动、文件和自定义入口，取自真实界面](docs/screens/activity.png)
+
+
 1. **连接电脑。** 在目标电脑打开 ChatGPT 桌面端，点 Dot 头像，找到「电脑 → 你的电脑 → 允许访问」，核对后确认。让电脑在线、桌面端保持打开。[官方设置说明](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot)
-2. **试读一个文件。** 解压 ZIP，双击打开 `index.html`。选「试读」，填入项目路径，复制指令发给 Dot。也可以直接把下面的目录换成自己的。
+2. **试读一个文件。** 打开[指令页](https://harzva.github.io/dot-autoloop/)，或解压 ZIP 后双击 `index.html`。选「试读」，填入项目路径，复制指令发给 Dot。也可以直接把下面的目录换成自己的。
 3. **继续做事。** 切到「推进」，写清任务和通过标准。选「高频更新」可以要求 Dot 在有新结果时及时反馈。需要跨时段复查就选「定时」，在 Dot 的活动页确认安排。
 
 > 请在我已连接的电脑上打开「~/Projects/dot-autoloop」，只读 README.md 前三行，告诉我标题后停止。若读不到，请说明原因。
@@ -51,3 +85,5 @@
 | 暂停 | 停止派发新步骤，确认是否还有在途操作 |
 
 项目内可复用的[技能文件](.agents/skills/dot-autoloop/SKILL.md)和[进度快照](docs/tools.md)供需要更复杂流程的人使用。仓库不含账号配置，也不会自行接管电脑或创建定时任务。
+
+解压后保留目录结构，打开 `story.html` 即可离线查看图谱。两个网页都不需要登录。

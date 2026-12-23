@@ -70,13 +70,18 @@ details{margin-top:22px}summary{cursor:pointer;min-height:44px;padding:8px 0;col
 @media(max-width:700px){header{padding:17px 0;flex-wrap:wrap}.brand{font-size:18px;gap:6px}.brand svg{width:26px}nav{gap:0}nav button{padding:6px 9px;font-size:14px}.columns{display:block}aside{margin-top:28px}.form{gap:19px}.intro{margin:25px 0 23px}.task{grid-template-columns:25px 1fr auto;gap:6px 9px}.rel{grid-column:2/-1}.rel:empty{display:none}footer{margin-top:30px}#board .actions{margin:18px 0}.task .state{font-size:14px}}
 @media(max-width:370px){header{gap:8px}.brand{font-size:16px}.brand svg{width:22px}nav button{padding:6px}button[aria-pressed=true]::before{display:none}.pair{grid-template-columns:1fr}.seg button{font-size:14px}.task{grid-template-columns:22px 1fr}.task .state{grid-column:2}.intro h1{font-size:25px}}
 @media(forced-colors:active){button[aria-pressed=true]{text-decoration:underline}button,.fileLabel,select,input,textarea{border:1px solid ButtonText}#rail div{background:Highlight}}
+nav a{display:flex;align-items:center;min-height:44px;color:var(--blue);font-size:15px;font-weight:540;text-decoration:none;padding:6px 12px;border-radius:8px}
+nav a:hover{background:var(--hover)}
+@media(max-width:700px){nav a{font-size:14px;padding:6px 9px}}
+@media(max-width:390px){nav a,nav button{padding:6px 5px}.brand{gap:4px;font-size:16px}.brand svg{width:22px}header{gap:4px}}
+@media(max-width:353px){header{justify-content:center;padding:10px 0 6px}nav{justify-content:space-around;width:100%}}
 </style>
 </head>
 <body>
 <header>
 <div class="brand"><svg width="33" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>Dot AutoLoop</div>
-<nav aria-label="页面"><button id="editTab" aria-pressed="true" aria-controls="editor">写指令</button><button id="viewTab" aria-pressed="false" aria-controls="board">看进度</button></nav>
-<div class="status"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>本地处理 · 不联网</div>
+<nav aria-label="页面"><button id="editTab" aria-pressed="true" aria-controls="editor">写指令</button><button id="viewTab" aria-pressed="false" aria-controls="board">看进度</button><a href="story.html">看实录</a></nav>
+<div class="status"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>仅在浏览器处理</div>
 </header>
 <main>
 <section id="editor" aria-labelledby="writeTitle">

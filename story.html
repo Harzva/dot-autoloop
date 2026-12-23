@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="对照 Harzva 的 Dot 聊天、活动与项目记录，查看 7 条 AutoLoop 如何推进，如何把任务交给 Otis。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta property="og:title" content="6 个项目，7 条 AutoLoop · Harzva 的 Dot 实录">
+<meta property="og:description" content="从第 93 篇中文稿到第 110 篇。查看 100 个检查点、真实聊天截图与跨账号交接方法。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://harzva.github.io/dot-autoloop/story.html">
+<meta property="og:image" content="https://harzva.github.io/dot-autoloop/docs/screens/atlas.png">
+<meta property="og:image:alt" content="Dot AutoLoop 六项目交互图谱与 AAAI 中文稿的每日检查点分布">
+<meta name="twitter:card" content="summary_large_image">
+<title>Dot AutoLoop · 项目实录</title>
+<link rel="stylesheet" href="story.css">
+<script defer src="evidence/view.js"></script>
+<script defer src="story.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="index.html"><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>Dot AutoLoop</a>
+  <div><a href="index.html">写指令</a><a href="https://github.com/Harzva/dot-autoloop">GitHub ↗</a></div>
+</header>
+<main>
+  <div class="heading">
+    <div><p class="edition">HARZVA &nbsp; / &nbsp; 项目实录 &nbsp; 01</p><h1>6 个项目，7 条 AutoLoop</h1></div>
+    <p class="dates">2026.12.10 — 12.18<span>北京时间 · 历史记录</span></p>
+  </div>
+  <nav aria-label="实录视图">
+    <a href="#map">项目图谱</a><a href="#timeline">时间线</a><a href="#tokens">模型与 Token</a><a href="#handoff">账号交接</a>
+  </nav>
+  <noscript>请开启 JavaScript，或直接查看<a href="evidence/report.json">公开数据</a>。</noscript>
+  <section data-page="map" aria-label="项目图谱" hidden>
+    <div class="workspace">
+      <div>
+        <div id="network" role="group" aria-label="选择项目查看成果">
+          <svg id="wires" viewBox="0 0 640 430" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="hub"><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>Dot</div>
+        </div>
+        <p class="legend">选一个项目查看结果。WeMediaBot 分两条线运行。</p>
+      </div>
+      <article id="detail" aria-live="polite" aria-atomic="true"></article>
+    </div>
+  </section>
+  <section data-page="timeline" hidden aria-label="按时间查看检查点">
+    <div class="sectionTop"><h2>检查点时间线</h2>
+      <div class="switch"><button data-log="papers" aria-pressed="true">AAAI 2027</button><button data-log="spider" aria-pressed="false">小蜘蛛</button></div>
+    </div>
+    <div id="trace"></div>
+  </section>
+  <section data-page="tokens" hidden aria-label="模型来源与 Token 对照">
+    <div class="sectionTop"><h2>交接时，第一条消息能缩短多少？</h2>
+      <div class="switch"><button data-compare="chat" aria-pressed="true">六项目汇报</button><button data-compare="handoff" aria-pressed="false">论文检查点</button></div>
+    </div>
+    <div id="compare" aria-live="polite"></div>
+    <h3>哪些模型有记录？</h3>
+    <dl class="models">
+      <div><dt>PaperFigure</dt><dd>12 月 17 日的 <button class="inline" data-shot="summary">Dot 汇报</button>写明 GPT-6.3 Astra，persistent 是推理模式。此处依据聊天自述，缺少逐次调用明细。</dd></div>
+      <div><dt>音频知识库</dt><dd id="audioModel"></dd></div>
+      <div><dt>其他四个项目</dt><dd>AAAI、小蜘蛛、WeMediaBot 和 BotStudio 的底层模型未确认。Python、Node、Chrome 和 Antigravity Bot CLI 仅能说明所用工具。</dd></div>
+    </dl>
+  </section>
+  <section data-page="handoff" hidden aria-label="账号交接方法">
+    <div class="sectionTop"><h2>Harzva → Otis</h2><a href="https://github.com/Harzva/dot-autoloop/blob/main/docs/handoff.md">七条任务交接清单 ↗</a></div>
+    <p class="note">用项目文件和检查点交接进度。下方为历史任务示范，未查到完成迁移的回执。</p>
+    <div class="transfer">
+      <ol>
+        <li><h3>Harzva 停写</h3>逐条暂停旧定时任务，核对仍在执行的本机工作。记录最后一次通过的检查和未决项。</li>
+        <li><h3>Otis 先试读</h3>在目标电脑重新授权，明确项目目录。用<a href="index.html">试读指令</a>核对文件，再把交接摘要发给新的 Dot。</li>
+        <li><h3>只恢复一条</h3>确认旧端已停，核对新端读到的数量与最新检查点。仅让一个账号写入。检查第一轮结果和下次执行时间后再恢复其他任务。</li>
+      </ol>
+      <div><div class="between"><h3>交接摘要 · AAAI 2027</h3><button class="primary" id="copy">复制摘要</button></div>
+        <p id="brief" tabindex="0"></p><p id="status" role="status"></p>
+      </div>
+    </div>
+    <p class="note">切换账号不会合并聊天或记忆。<a href="https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile">账号说明 ↗</a>　<a href="https://help.openai.com/en/articles/7925741-sharing-conversations-and-scheduled-tasks-in-chatgpt">定时任务分享条件 ↗</a></p>
+  </section>
+  <section class="evidence" aria-label="截图证据">
+    <div class="between"><h2>聊天与活动截图</h2><a href="evidence/report.json" download>下载数据 ↓</a></div>
+    <div id="gallery"></div>
+  </section>
+</main>
+<footer>项目数量取自 12 月 17 日 05:37 的汇报。各项数据的观察时段不同。<a href="https://github.com/Harzva/dot-autoloop/tree/main/evidence">核验方法与统计口径 ↗</a></footer>
+<dialog aria-labelledby="caption">
+  <div class="between"><h3 id="caption"></h3><button id="dismiss" aria-label="关闭截图">关闭</button></div>
+  <div class="viewer"><button id="zoom" aria-label="放大截图" aria-pressed="false"><img id="screen" alt=""></button></div>
+  <div class="between"><button id="previous">← 上一张</button><a href="#" id="original" target="_blank" rel="noopener">打开原图 ↗</a><button id="next">下一张 →</button></div>
+</dialog>
+</body>
+</html>

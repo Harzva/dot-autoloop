@@ -1,0 +1,8 @@
+截至 05:37，6 个项目、7 条 AutoLoop，WeMediaBot 占两条。不是所有任务都能确认用了 GPT-6.3 Astra。
+• PaperFigure：确认使用 GPT-6.3 Astra / persistent。TIMO 图 3(b) 已重绘为可编辑 SVG，11 项检查全过。F000605 左半图也已完成，4 条评分连线方向全对，支持拖动、导出和重新编辑。右半图未完成。
+• AAAI 2027：已整理到第 93 篇中文稿，最新是 AlphaCrafter。原文和图表已核对，草稿存 NAS，未发布。后台模型未确认。
+• 小蜘蛛：43,756 张目录卡，19,247 个目录已检查，发现 44 个补充候选，检索测试 4/4。主要用本地 Python 扫描，后台模型未确认。
+• WeMediaBot：05:37 三个接口均正常，两条 WatchPaw 记录仍缺公开回执。隔离环境修复和文件回滚测试有进展，全量验收未通过，正式版未更新。主要用 Node、Python 和 Chrome，后台模型未确认。
+• 音频知识库：新核实 32 个遗漏素材，哈希全部匹配，待核授权后入库。本轮没有调用混元 Hy4 Flash 或 DeepSeek Flash 1214，免费额度资格仍待确认。
+• BotStudio：实战测试使用 Antigravity Bot CLI，背后的具体模型未确认。第 17 轮卡在登录认证，未生成视频，原生会话记忆仍未通过验收。
+AutoLoop 负责调度和续跑，persistent 是推理模式。两者不是模型，也不能因为 PaperFigure 用了 Astra，就把其他五个项目都算成 Astra。
