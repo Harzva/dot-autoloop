@@ -74,6 +74,7 @@ const paths = [
 $("#wires").innerHTML = `<circle cx="320" cy="215" r="191" stroke-dasharray="2 7"/><circle cx="320" cy="215" r="128"/><circle cx="320" cy="215" r="63" stroke-dasharray="1.5 5"/>`+
   paths.map((d,i)=>`<path d="${d}" class="line" data-track="${i===6?3:i}"/>`).join("");
 $("#network").insertAdjacentHTML("beforeend",projects.map((p,i)=>`<button class="node" style="left:${p.pos[0]/6.4}%;top:${p.pos[1]/4.3}%" data-index="${i}" aria-controls="detail"><span class="symbol"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${p.d}"/></svg></span><span><b>${p.name}</b><small>${p.sub}</small></span></button>`).join(""));
+const sceneIDs=["papers","figures","spider","receipts","audio","review"];
 function choose(i){
   project=i;
   const p=projects[i];
@@ -82,7 +83,7 @@ function choose(i){
   $("#detail").innerHTML=`<div class="between"><h2>${p.name}</h2><span class="id">${p.period}</span></div>
    <p class="metric"><strong class="big">${p.value}</strong>${p.unit}</p>
    <p class="hint">${p.source}</p><div class="vis">${p.chart()}</div>
-   <p class="description">${p.text}</p><div class="actions"><button class="primary" data-shot="${p.photo}">查看原始截图</button><a href="#${p.next}">${links[p.next]} →</a></div>`;
+   <p class="description">${p.text}</p><div class="actions"><button class="primary" data-shot="${p.photo}">查看原始截图</button><a href="#${p.next}">${links[p.next]} →</a><a href="scenes.html#${sceneIDs[i]}">试试这个场景 →</a></div>`;
 }
 all(".node").forEach((b,i)=>b.onclick=()=>choose(i));
 choose(0);
@@ -180,7 +181,10 @@ dialog.onkeydown=e=>{
 };
 function render(){
   const hash=location.hash.slice(1);
-  const page=Object.hasOwn(links,hash)?hash:"map";
+  const selected=sceneIDs.findIndex(key=>hash==="project-"+key);
+  if(selected>=0)choose(selected);
+  if(hash==="spider")choose(2);
+  const page=hash==="spider"?"timeline":Object.hasOwn(links,hash)?hash:"map";
   all("[data-page]").forEach(s=>s.hidden=s.dataset.page!==page);
   all("nav a").forEach(a=>a.hash==="#"+page?a.setAttribute("aria-current","page"):a.removeAttribute("aria-current"));
   if(page==="timeline")timeline(project===2?"spider":"papers");

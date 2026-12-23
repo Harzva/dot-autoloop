@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="从 Spider 文件夹地图到论文读书卡、播客切片和项目交接。选一个 Dot 场景，看看样例，复制指令，再换成你的材料。">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<title>Dot AutoLoop · 场景库</title>
+<link rel="stylesheet" href="scenes/style.css">
+<script defer src="scenes/catalog.js"></script>
+<script defer src="scenes/map.js"></script>
+<script defer src="scenes/app.js"></script>
+</head>
+<body>
+<header class="flex">
+<a class="brand" href="index.html"><svg width="31" height="31" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>Dot AutoLoop</a>
+<nav aria-label="网站导航"><a href="index.html">写指令</a><a href="story.html">看实录</a><a href="https://github.com/Harzva/dot-autoloop">GitHub ↗</a></nav>
+</header>
+<main>
+<noscript>开启 JavaScript 浏览全部场景，也可<a href="plugins/spider/README.md">阅读 Spider 指南</a>。</noscript>
+<div id="home">
+<div class="hero">
+  <div class="intro">
+    <p class="eyebrow">DOT 场景库 <span>／</span> 01 &nbsp; SPIDER</p>
+    <h1 tabindex="-1">让 Dot 帮你画一张<br>文件夹地图</h1>
+    <p>找不到上次的素材？让小蜘蛛先看两层文件夹，按原来的位置画出一张图。只看目录，不读文件。</p>
+    <div class="actions"><a class="primary" href="#spider">试试 Spider <span>→</span></a><a href="story.html#spider">45,343 张目录卡实录 ↗</a></div>
+  </div>
+  <div id="heroGraph" aria-label="Spider 虚构文件夹样例"></div>
+</div>
+<div class="flex catalogTitle"><h2>全部场景 <span id="count"></span></h2><a href="#create">＋ 自建场景</a></div>
+<div class="flex tools">
+  <div class="tabs" id="groups" role="group" aria-label="按用途筛选"></div>
+  <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+  <input type="search" id="query" aria-label="搜索场景" placeholder="搜场景或关键词" autocomplete="off"></label>
+</div>
+<div id="cards"></div>
+<p id="empty" hidden>没有匹配的场景。<button id="reset" class="link">清除筛选</button></p>
+</div>
+<div id="detail" hidden>
+  <div class="flex trail"><a href="#all">← 全部场景</a><select id="pick" aria-label="切换场景"></select></div>
+  <div class="columns">
+    <section id="guide">
+      <p class="eyebrow" id="category"></p>
+      <h1 id="title" tabindex="-1"></h1>
+      <p class="lede" id="outcome"></p>
+      <div id="spiderTool" hidden>
+        <div id="localGraph"></div>
+        <div class="flex import">
+          <label class="picker">导入目录图 JSON<input type="file" id="file" accept="application/json,.json"></label>
+          <button id="demo" class="link">试用折叠树</button>
+        </div>
+        <p id="fileState" role="status" class="note"></p>
+        <details><summary>怎么用自己的目录画图？</summary>
+          <p>直接把指令发给已连接电脑的 Dot，就能在对话里看文字树。想在本页展开自己的目录树，可下载 <a href="https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip">仓库 ZIP</a>。解压后在项目根目录用 Python 运行以下命令，把路径换成你指定的子目录。</p>
+          <code>python3 -B plugins/spider/spider.py "你的资料目录" &gt; spider.local.json</code>
+          <p>选择上面的「导入目录图 JSON」。仅在浏览器里查看，目录名可能含私人信息，请保留在本地。支持解压后离线打开本页。<a href="https://github.com/Harzva/dot-autoloop/tree/main/plugins/spider">查看使用说明 ↗</a></p>
+        </details>
+      </div>
+      <div id="example"><h2>示例结果</h2><ol id="sample"></ol><p class="note">虚构样例，用来展示输出格式。</p></div>
+      <div id="creator" hidden>
+        <label for="name">场景名称</label><input id="name" maxlength="36" placeholder="例如，播客选题归档">
+        <label for="task">第一轮做什么</label><textarea rows="3" id="task" maxlength="600" placeholder="每轮看多少材料？哪些内容需要跳过？"></textarea>
+        <label for="check">交付什么，如何检查</label><textarea rows="2" id="check" maxlength="500" placeholder="写清通过标准和停止条件"></textarea>
+        <label for="resume">下次从哪继续</label><textarea rows="2" id="resume" maxlength="400" placeholder="怎样核对旧进度，避免重复？"></textarea>
+        <div class="actions">
+          <button class="link" id="save">下载场景 JSON ↓</button>
+          <label class="picker">导入场景 JSON<input id="recipe" type="file" accept=".json,application/json"></label>
+        </div>
+        <p id="result" class="note" role="status">仅导出这四个字段。请去掉真实路径和私人数据。</p>
+      </div>
+      <a id="proof" hidden>查看对应项目实录 ↗</a>
+    </section>
+    <section id="composer" aria-label="场景指令">
+      <div class="flex"><h2>发给 Dot</h2><button id="copy" class="primary">复制指令</button></div>
+      <p id="status" role="status" class="note"></p>
+      <div class="mode" role="group" aria-label="选择指令模式">
+        <button data-mode="start" aria-pressed="true">先试一轮</button>
+        <button data-mode="resume" aria-pressed="false">接着上次</button>
+        <button data-mode="schedule" aria-pressed="false">定时复查</button>
+      </div>
+      <label id="scopeLabel" for="scope">材料或目录 <small>可在对话中补充</small></label>
+      <input id="scope" maxlength="400" autocomplete="off" spellcheck="false">
+      <div id="timing" hidden><label for="when">执行时间、时区和截止条件</label><textarea id="when" rows="2" maxlength="240" placeholder="例，北京时间明天 9 点起每小时一次，最多 3 轮"></textarea></div>
+      <p id="preview" tabindex="0"></p>
+      <button class="link" id="adapt">改成我的场景</button>
+      <p class="note">页面只生成文字。需要本机资料时，先在 Dot 里<a href="https://github.com/Harzva/dot-autoloop/blob/main/docs/native.md">授权并验证电脑</a>。定时任务以活动页实际回执为准。</p>
+    </section>
+  </div>
+</div>
+</main>
+<footer class="flex"><span>示例可以离线使用，页面不会上传输入内容。</span><a href="https://github.com/Harzva/dot-autoloop/tree/main/scenes">如何贡献场景 ↗</a></footer>
+</body>
+</html>

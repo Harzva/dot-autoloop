@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "iteration": "dot-scenarios",
+  "scope": "Dot 场景库、指令生成器、项目实录和可选 Spider 目录树",
+  "problem_evidence": [
+    "项目实录只有回顾，读者想用自己的资料复现。",
+    "用户希望任何人都可以制作和共享场景。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "Dot AutoLoop 图谱与指令页",
+      "source": "story.js, index.html",
+      "version": "1",
+      "mode": "adapted",
+      "mechanism": "项目与场景双向导航，按首次、续跑、定时预览文本，拒绝复制时手动选取",
+      "implementation": [
+        "scenes.html",
+        "scenes/app.js",
+        "story.js",
+        "index.html"
+      ],
+      "reason": "保持三个页面的导航和复制流程一致"
+    },
+    {
+      "library": "Project",
+      "component": "只读快照导入",
+      "source": "index.html",
+      "version": "1",
+      "mode": "adapted",
+      "mechanism": "原生文件选择、目录验证及可折叠列表。单独验证场景模板，导出时只含四个文本字段及格式版本。",
+      "implementation": [
+        "scenes/map.js",
+        "scenes/app.js",
+        "plugins/spider/spider.py"
+      ],
+      "reason": "保留离线使用能力，不要求站点获得目录读取权限"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 设计工作流",
+      "source": "references/design-workflow.md",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "单一搜索、分组筛选、浅深色和键盘焦点",
+      "implementation": [
+        "scenes/style.css"
+      ],
+      "reason": "单文件无需外部组件库"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB App 星云",
+      "source": "references/interactions/README.md",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "点击任务预设和草稿保护",
+      "implementation": [],
+      "reason": "分类清单能在窄屏展示完整的任务名称和预期结果，减少动效。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": null,
+      "after": 2,
+      "evidence": "实录可直达对应场景，目录地图先展示虚构样例。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": null,
+      "after": 2,
+      "evidence": "首页列用途，详情分开样例和实际指令。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": null,
+      "after": 2,
+      "evidence": "主复制动作放在预览头部。320 像素宽度下分类换行。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": null,
+      "after": 2,
+      "evidence": "实看日间、夜间与手机排版。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": null,
+      "after": 2,
+      "evidence": "完成筛选、无结果、导入拒绝、模板覆盖取消与复制拒绝测试。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": null,
+      "after": null,
+      "evidence": "无常驻动画，未测帧率。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": null,
+      "after": 1,
+      "evidence": "测试窄屏触摸模拟及键盘，未测读屏器。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": null,
+      "after": 2,
+      "evidence": "核对 CLI 的 9 个虚构目录，独立展示真实历史数据。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "Chrome 1440×900 浅深、768×900、390×844、320×568",
+      "status": "PASS",
+      "evidence": "Chrome 1440x900 浅深色、768x900、390x844 和 320x568，另测 896x860。模板轮转、错误输入和项目跳转通过。"
+    },
+    {
+      "check": "ui-kb audit",
+      "status": "PASS",
+      "evidence": "三个页面各 52 项，合计 156 项通过，无失败或告警。"
+    }
+  ],
+  "limitations": [
+    "未在真实 Dot 账号中执行或创建排程。CLI 在 macOS 测试。复制与拒绝使用受控剪贴板测试。没有引入第三方 UI 运行库。"
+  ]
+}

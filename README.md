@@ -2,11 +2,31 @@
 
 让 Dot 读取你授权的本机项目，按验收结果接着做。选好反馈节奏，在同一个任务里看进度、恢复中断或定时复查。
 
-**[打开交互图谱](https://harzva.github.io/dot-autoloop/story.html) · [在线写指令](https://harzva.github.io/dot-autoloop/) · [下载离线 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)**
+**[浏览 12 个场景](https://harzva.github.io/dot-autoloop/scenes.html) · [打开交互图谱](https://harzva.github.io/dot-autoloop/story.html) · [在线写指令](https://harzva.github.io/dot-autoloop/) · [下载离线 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)**
+
+## 先挑一件小事交给 Dot
+
+想找一份素材，却忘记藏在哪一层？试试 [Spider 小蜘蛛](https://harzva.github.io/dot-autoloop/scenes.html#spider)。指定一个项目，让 Dot 只看两层文件夹，画出目录树，把没查过的分支留给下一轮。
+
+[![场景库首页，Spider 文件夹示例和四类使用场景](docs/screens/scenes.png)](https://harzva.github.io/dot-autoloop/scenes.html)
+
+**选场景 → 看示例 → 复制指令发给 Dot。** 每个场景都可以先试一轮、接着上次做，或指定时间复查。网页只生成指令，实际访问和排程由 Dot 确认。
+
+| 用途 | 场景一 | 场景二 | 场景三 |
+| --- | --- | --- | --- |
+| 资料整理 | [Spider 文件夹地图](https://harzva.github.io/dot-autoloop/scenes.html#spider) | [旅行相册归档](https://harzva.github.io/dot-autoloop/scenes.html#photos) | [音频素材查重](https://harzva.github.io/dot-autoloop/scenes.html#audio) |
+| 学习研究 | [逐篇读论文](https://harzva.github.io/dot-autoloop/scenes.html#papers) | [错题变练习](https://harzva.github.io/dot-autoloop/scenes.html#notes) | [图表逐项核对](https://harzva.github.io/dot-autoloop/scenes.html#figures) |
+| 内容创作 | [公众号选题会](https://harzva.github.io/dot-autoloop/scenes.html#wechat) | [播客切片清单](https://harzva.github.io/dot-autoloop/scenes.html#clips) | [发布回执核对](https://harzva.github.io/dot-autoloop/scenes.html#receipts) |
+| 团队协作 | [从记录写周报](https://harzva.github.io/dot-autoloop/scenes.html#weekly) | [验收清单复查](https://harzva.github.io/dot-autoloop/scenes.html#review) | [换账号接着做](https://harzva.github.io/dot-autoloop/scenes.html#handoff) |
+
+- **自己做一个场景。** 点[自建场景](https://harzva.github.io/dot-autoloop/scenes.html#create)，填四项就能下载并分享模板。也可以把现有场景改成自己的。[看贡献指南](scenes/README.md)
+- **想看自己的目录树。** [Spider 轻量插件](plugins/spider/README.md)可在本地生成一份可折叠的目录图。直接复制指令不需要装 Python。
+
+## 真实项目实录
 
 [![Harzva 的六项目图谱，点开查看每个项目的原始截图和检查点](docs/screens/atlas.png)](https://harzva.github.io/dot-autoloop/story.html)
 
-## 从第 93 篇到第 110 篇，Dot 中间做了什么？
+### 从第 93 篇到第 110 篇，Dot 中间做了什么？
 
 12 月 17 日 04:53，Harzva 的 Dot 在对话里报回第 93 篇中文解读。次日 16:50，活动页显示已经写到第 110 篇。打开本机清单，110 篇未发布稿件各有一份 Markdown 和一份 HTML。
 
@@ -86,4 +106,4 @@ PaperFigure 的聊天记录提到 GPT-6.3 Astra。音频库另有 67 条 CodeBud
 
 项目内可复用的[技能文件](.agents/skills/dot-autoloop/SKILL.md)和[进度快照](docs/tools.md)供需要更复杂流程的人使用。仓库不含账号配置，也不会自行接管电脑或创建定时任务。
 
-解压后保留目录结构，打开 `story.html` 即可离线查看图谱。两个网页都不需要登录。
+解压后保留目录结构，打开 `story.html` 即可离线查看图谱。打开 `scenes.html` 可以试用场景库，网页均可离线使用。
