@@ -3,7 +3,7 @@
 > **⚠️ 平台限制：本应用仅支持 macOS 14.0+（Universal 2：Apple Silicon / Intel）与官方 macOS `ChatGPT.app`（`com.openai.codex`）。**
 > DotCrew 主体的网页指令页、12 个场景库、AutoLoop 规划引擎与 Python 演示工具依然跨平台、零依赖，不受此限制影响。
 
-[返回 DotCrew 首页](../../README.md) · [Agent Skill 规范](SKILL.md) · [SwiftPM 清单](Package.swift) · [当前版本 (`0.2.0`)](VERSION) · [GitHub Releases 下载预编译版](https://github.com/Harzva/dot-autoloop/releases)
+[返回 DotCrew 首页](../../README.md) · [Agent Skill 规范](SKILL.md) · [真机实测报告 (`v0.2.1`)](docs/LIVE-TEST-REPORT-v0.2.1.md) · [SwiftPM 清单](Package.swift) · [当前版本 (`0.2.1`)](VERSION) · [GitHub Releases 下载预编译版](https://github.com/Harzva/dot-autoloop/releases)
 
 ---
 
@@ -39,7 +39,7 @@ Antigravity (SEP-1865 MCP App 活面板) / Codex / Claude Code / 其他账号脚
 - **SQLite WAL 队列与 Commit-Point 防重发铁律（[QueueStore.swift](Sources/DotCrewCore/QueueStore.swift) · [Scheduler.swift](Sources/DotCrewCore/Scheduler.swift)）**：
   - 越过发送提交点后若遇异常或崩溃，任务锁死为 `unconfirmed`，**绝不自动重发**，仅允许只读 `recover_answer` 补取；
   - 每次响应返回结构化 `client_action`，超时或取消时保留 `partial_answer` + `incomplete: true`（与已核验完整 `answer` 严格隔离）。
-- **额度墙、模型锁与降级检测（[QuotaDetector.swift](Sources/DotCrewCore/QuotaDetector.swift)）**：自动识别中英文额度耗尽横幅（`升级订阅以继续`、`你的使用额度已用尽，将于 ... 恢复。`、`You've reached your usage limit`）与模型锁态（`✓` / `🔒`），对比 `requested_model` 与 `actual_model` 自动标记静默降级 `MODEL_DOWNGRADED`。
+- **额度墙、模型锁与 `GPT-6.2 Sol (Instant)` 免费快道（[QuotaDetector.swift](Sources/DotCrewCore/QuotaDetector.swift)）**：自动识别中英文额度耗尽横幅（`升级订阅以继续`、`你的使用额度已用尽，将于 ... 恢复。`、`You've reached your usage limit`）与模型锁态（`✓` / `🔒`）；当高级模型（`GPT-6.3 Astra` / `GPT-6.1 Terra`）被锁但 `GPT-6.2 Sol (Instant)` 仍可用且无强制订阅墙时，支持通过 `dotcrew submit --sol` 或 MCP `mode="chatgpt", model="gpt-6.2-sol"` / `allow_free_fallback=true` 零额直通（默认绝不静默降级，`fallback_used` 与 `MODEL_DOWNGRADED` 全程透明可审计）。
 - **零 Token 事件守望（[WatchCommand.swift](Sources/DotCrewCore/WatchCommand.swift)）**：`dotcrew watch <job_id...>` 纯本地监听 `queue.sqlite` WAL，等待期间消耗 **0 LLM Token**，任一任务完成、转 `unconfirmed` 或阻塞立即退出并输出紧凑 JSON 唤醒主 Agent。
 
 ### 2. AutoLoop 节奏复盘引擎（Cadence Audit · A / B / C 三联视图）
@@ -53,14 +53,14 @@ Antigravity (SEP-1865 MCP App 活面板) / Codex / Claude Code / 其他账号脚
   - **C · 轮次节奏对照表**：标准 Booktabs 三线表，对比不同任务节奏类型、跨度/轮数、中位间隔与深夜产出。
 
 ### 3. 原生 macOS 菜单栏总控台（`DotCrew.app`）
-- 标准 macOS `.app` 应用包（`CFBundleIdentifier: io.github.harzva.dotcrew`，`LSUIElement = true`，不占 Dock 栏），图标由零依赖 CoreGraphics 脚本 [generate-icon.swift](Assets/generate-icon.swift) 在构建期动态生成 `DotCrew.icns`（仓库内不提交二进制图标）。
+- 标准 macOS `.app` 应用包（`CFBundleIdentifier: io.github.harzva.dotcrew`，`LSUIElement = true`，不占 Dock 栏），双击启动即自动打开 **Cadence 观测台** 窗口并在右上角菜单栏常驻（`--background` 可仅菜单栏静默启动）；即使后台已有 `dotcrew mcp` 持有队列锁，GUI 依然以 Companion 模式正常打开并与后台无缝协同。图标由零依赖 CoreGraphics 脚本 [generate-icon.swift](Assets/generate-icon.swift) 在构建期动态生成 `DotCrew.icns`（仓库内不提交二进制图标）。
 - 菜单栏实时显示当前状态（`已就绪` / `运行中 N` / `草稿阻塞` / `窗口最小化` / `额度耗尽`）与队列计数，支持：
   - **打开 Cadence 观测台…**：原生 `NSWindow` + `WKWebView` 渲染纸面编辑风 Observatory（明暗外观自适应、零外链 CDN、支持项目切换与数据源切换）；
   - **设置…**：配置默认 `report.json` 路径、默认模式/模型、轮询间隔，一键复制 Antigravity / Codex / Claude / Cursor MCP 配置；
   - **暂停 / 恢复派单**、**打开数据目录**、**退出 DotCrew**。
 
 ### 4. SEP-1865 MCP App 活面板 + Codex JSON 优雅降级
-- 纯净 JSON-RPC 2.0 Stdio MCP（[MCPServer.swift](Sources/DotCrewCore/MCPServer.swift)，`serverInfo: { name: "dotcrew", version: "0.2.0" }`），不监听网络端口，stdout 严格零杂音。
+- 纯净 JSON-RPC 2.0 Stdio MCP（[MCPServer.swift](Sources/DotCrewCore/MCPServer.swift)，`serverInfo: { name: "dotcrew", version: "0.2.1" }`），不监听网络端口，stdout 严格零杂音。
 - 同时宣告 `capabilities.resources` 与 `capabilities.tools`：
   - **MCP App 资源**：`ui://dotcrew/panel.html`（MIME `text/html;profile=mcp-app`，内含自包含 SEP-1865 `postMessage` 桥与零外链 CSP）；
   - **Antigravity**：调用 `open_dotcrew_panel` 等带 `_meta.ui` 的工具时自动渲染可交互活面板（支持 `aux_pane` 侧栏、会话内嵌与 `global` 全局视图），并通过应用专属工具 `dotcrew_ui_action` 触发刷新、切换数据源/项目、只读补取与二次确认取消；
@@ -143,7 +143,7 @@ bash scripts/build-app.sh --check-only --scratch-path /tmp/dotcrew-build
    dotcrew cadence --report ../../evidence/report.json --export-html /tmp/dotcrew-panel.html
    ```
 4. **队列与配置辅助命令**：
-   - `dotcrew submit` / `followup` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `mcp`
+   - `dotcrew submit [--sol | --allow-free-fallback]` / `followup` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `mcp`
    - `dotcrew install-cli`：建立 `~/.local/bin/dotcrew` 软链
    - `dotcrew sync-skills [--target DIR]`：同步内置 `SKILL.md` 到本机 Agent 技能目录
    - `dotcrew connect <agy|codex|claude|cursor> [--write|--remove]`：打印或安全写入/移除 MCP 配置（带 `0600` 备份）

@@ -85,7 +85,7 @@ Antigravity (SEP-1865 MCP App 活面板) / Codex / Claude Code / 其他账号脚
 3. **原生菜单栏总控台（Menu-Bar App）**：标准 `DotCrew.app`（`LSUIElement` 后台常驻菜单栏），实时展示就绪 / 运行中 / 草稿阻塞 / 窗口最小化 / 额度耗尽状态，一键打开内置 **Cadence Observatory**（纸面编辑风 `WKWebView`，明暗自适应）、设置窗口与派单暂停/恢复。
 4. **Antigravity SEP-1865 MCP App 活面板 + Codex JSON 优雅模式**：同时宣告 `resources`（`ui://dotcrew/panel.html`，`text/html;profile=mcp-app`）与 `tools`（含侧栏 `aux_pane` / 全局入口 `open_dotcrew_panel`、`cadence_audit` 与应用内交互 `dotcrew_ui_action`）；在 Antigravity 内直接渲染可交互活面板，在 Codex / Claude Code 等宿主内自动优雅返回完整结构化 JSON。
 
-**三步上手**（完整说明与 MCP 工具表见 [plugins/dotcrew-app/README.md](plugins/dotcrew-app/README.md) · Agent 协作规范见 [SKILL.md](plugins/dotcrew-app/SKILL.md)）：
+**三步上手**（完整说明与 MCP 工具表见 [plugins/dotcrew-app/README.md](plugins/dotcrew-app/README.md) · Agent 协作规范见 [SKILL.md](plugins/dotcrew-app/SKILL.md) · 双模式真机实测日志见 [LIVE-TEST-REPORT-v0.2.1.md](plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md)）：
 
 ```sh
 # 1. 从 GitHub Releases 下载 DotCrew-<tag>-macos.zip 拖入 /Applications/DotCrew.app，或本地源码构建：

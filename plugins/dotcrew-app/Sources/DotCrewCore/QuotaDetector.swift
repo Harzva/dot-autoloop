@@ -81,10 +81,17 @@ public enum QuotaDetector {
     "你的使用额度已用尽",
     "您的使用额度已用尽",
     "你的使用額度已用盡",
+    "你的使用额度已用完",
+    "您的使用额度已用完",
+    "你的使用額度已用完",
     "使用额度已用尽",
     "使用額度已用盡",
+    "使用额度已用完",
+    "使用額度已用完",
     "额度已用尽",
     "額度已用盡",
+    "额度已用完",
+    "額度已用完",
     "已达到使用上限",
     "已達到使用上限",
     "已达使用上限",
@@ -433,10 +440,25 @@ public enum QuotaDetector {
       return "neon"
     case "4-hydrogen", "gemini-4-hydrogen", "gemini-hydrogen":
       return "hydrogen"
+    case "6.2-sol", "6.2-sol-instant", "sol-6.2", "sol-instant", "gpt-6.2-sol-instant",
+      "gpt-6.2-instant":
+      return "gpt-6.2-sol"
     case "auto", "default", "automatic":
       return "auto"
     default:
       return slug
+    }
+  }
+
+  /// Identifies ChatGPT's unlocked free-tier fast-lane model (`GPT-6.2 Sol` / `Instant`).
+  public static func isFreeTierInstantSlug(_ raw: String?) -> Bool {
+    let slug = canonicalModelSlug(raw)
+    guard !slug.isEmpty else { return false }
+    switch slug {
+    case "gpt-6.2-sol", "sol", "instant":
+      return true
+    default:
+      return false
     }
   }
 
@@ -458,6 +480,14 @@ public enum QuotaDetector {
     }
 
     if reqSlug == actSlug {
+      return (false, nil, nil)
+    }
+
+    // ChatGPT's composer pill displays "Instant" when GPT-6.2 Sol is active.
+    // Explicitly requesting GPT-6.2 Sol / Sol / Instant and observing Instant / GPT-6.2 Sol
+    // is NOT a downgrade — whereas requesting GPT-6.3 Astra / GPT-6.1 Terra and getting
+    // Instant MUST still be flagged as MODEL_DOWNGRADED.
+    if isFreeTierInstantSlug(reqSlug) && isFreeTierInstantSlug(actSlug) {
       return (false, nil, nil)
     }
 

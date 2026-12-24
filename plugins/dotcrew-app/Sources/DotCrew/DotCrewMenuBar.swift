@@ -84,8 +84,11 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
   }
 
   func showWindow() {
+    NSRunningApplication.current.activate()
     NSApp.activate()
     if let existing = window {
+      existing.deminiaturize(nil)
+      existing.orderFrontRegardless()
       existing.makeKeyAndOrderFront(nil)
       reloadData()
       return
@@ -206,6 +209,7 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
 
     win.contentView = container
     win.center()
+    win.orderFrontRegardless()
     win.makeKeyAndOrderFront(nil)
     window = win
     hasLoadedHTML = false
@@ -742,6 +746,7 @@ private struct DotCrewSettingsView: View {
 final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let service: DotCrewService
   private let launchAction: DotCrewLaunchAction
+  private var ownsScheduler: Bool
   private let state = DotCrewMenuState()
   private let pollQueue = DispatchQueue(label: "DotCrew.menubar.poll", qos: .utility)
 
@@ -789,12 +794,19 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var observatoryController: DotCrewObservatoryController?
   private var settingsWindow: NSWindow?
   private var queueObserver: DotQueueObserver?
+  private var activateUIObserver: DotDarwinObserver?
+  private var openSettingsObserver: DotDarwinObserver?
   private var refreshTimer: Timer?
   private var isPollingHealth = false
 
-  init(service: DotCrewService, launchAction: DotCrewLaunchAction = .none) {
+  init(
+    service: DotCrewService,
+    launchAction: DotCrewLaunchAction = .none,
+    ownsScheduler: Bool = true
+  ) {
     self.service = service
     self.launchAction = launchAction
+    self.ownsScheduler = ownsScheduler
     super.init()
   }
 
@@ -830,13 +842,30 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     statusItem.menu = menu
     statusItem.autosaveName = "DotCrewStatusItem"
 
-    // Start background scheduler for active queue processing
+    // Start background scheduler when this GUI owns worker.lock; otherwise stay live in companion mode
+    // alongside an active `dotcrew mcp` or `dotcrew daemon` process and auto-promote if the lock frees.
     let pollInterval = state.pollIntervalSec
-    service.scheduler.start(pollIntervalSec: max(1.0, pollInterval))
+    if ownsScheduler {
+      service.scheduler.start(pollIntervalSec: max(1.0, pollInterval))
+    }
 
     // Instant wakeup when any CLI/MCP client modifies SQLite WAL
     queueObserver = DotQueueObserver(queue: pollQueue) { [weak self] in
       self?.refreshHealthAsync()
+    }
+
+    // Surface window immediately when user re-opens DotCrew.app from Finder / Spotlight
+    activateUIObserver = DotDarwinObserver(
+      name: DotCrewInfo.activateUINotification,
+      queue: .main
+    ) { [weak self] in
+      self?.openObservatory()
+    }
+    openSettingsObserver = DotDarwinObserver(
+      name: DotCrewInfo.openSettingsNotification,
+      queue: .main
+    ) { [weak self] in
+      self?.openSettings()
     }
 
     scheduleRefreshTimer(interval: pollInterval)
@@ -857,8 +886,12 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     refreshTimer?.invalidate()
     refreshTimer = nil
     queueObserver = nil
-    service.scheduler.stop()
-    service.scheduler.releaseDaemonLock()
+    activateUIObserver = nil
+    openSettingsObserver = nil
+    if ownsScheduler {
+      service.scheduler.stop()
+      service.scheduler.releaseDaemonLock()
+    }
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -886,6 +919,18 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pollQueue.async { [weak self] in
       guard let self else { return }
       let trusted = AXIsProcessTrusted()
+      // Only hold worker.lock when this GUI process actually has Accessibility permission;
+      // if untrusted, yield worker.lock so a trusted `dotcrew mcp` / `dotcrew daemon` can execute jobs.
+      if trusted && !self.ownsScheduler && self.service.scheduler.acquireDaemonLock() {
+        self.ownsScheduler = true
+        _ = try? self.service.scheduler.bootstrap()
+        let interval = max(1.0, DotCrewMenuState.loadPollInterval())
+        self.service.scheduler.start(pollIntervalSec: interval)
+      } else if !trusted && self.ownsScheduler {
+        self.service.scheduler.stop()
+        self.service.scheduler.releaseDaemonLock()
+        self.ownsScheduler = false
+      }
       let paused = FileManager.default.fileExists(atPath: self.service.paths.pausedFlag.path)
       let health = try? self.service.healthCheck()
       DispatchQueue.main.async {
@@ -917,6 +962,9 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     if health.runningCount > 0 {
       return ("运行中 \(health.runningCount)", "\(health.runningCount)", false)
+    }
+    if health.quota.exhausted && !health.quota.upgradeRequired && !health.availableModels.isEmpty {
+      return ("可用 \(health.availableModels[0])", "", false)
     }
     if health.quota.exhausted || health.quota.upgradeRequired {
       return ("额度耗尽", "!", true)
@@ -951,10 +999,16 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let running = health?.runningCount ?? 0
     let queued = health?.queuedCount ?? 0
     let unconfirmed = health?.unconfirmedCount ?? 0
-    countsItem.title = "运行中 \(running) · 排队 \(queued) · 待确认 \(unconfirmed)"
+    let schedulerRole =
+      ownsScheduler ? "本应用托管" : (trusted ? "MCP 托管" : "待授辅助功能")
+    countsItem.title = "运行中 \(running) · 排队 \(queued) · 待确认 \(unconfirmed) · \(schedulerRole)"
 
     if let q = health?.quota {
-      if q.exhausted || q.upgradeRequired {
+      if q.exhausted && !q.upgradeRequired && !q.availableModels.isEmpty {
+        let freeName = q.availableModels[0]
+        let reset = q.resetAtRaw.map { "（恢复 \($0)）" } ?? ""
+        quotaItem.title = "额度 · 高级锁 / 免费可用 \(freeName)\(reset)"
+      } else if q.exhausted || q.upgradeRequired {
         let reset = q.resetAtRaw.map { "（\($0)）" } ?? ""
         quotaItem.title = "额度 · 已耗尽\(reset)"
       } else if let model = q.activeModel, !model.isEmpty {
@@ -1050,8 +1104,11 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @objc private func openSettings() {
+    NSRunningApplication.current.activate()
     NSApp.activate()
     if let existing = settingsWindow, existing.isVisible {
+      existing.deminiaturize(nil)
+      existing.orderFrontRegardless()
       existing.makeKeyAndOrderFront(nil)
       return
     }
@@ -1081,6 +1138,7 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
       )
     )
     win.center()
+    win.orderFrontRegardless()
     win.makeKeyAndOrderFront(nil)
     settingsWindow = win
   }

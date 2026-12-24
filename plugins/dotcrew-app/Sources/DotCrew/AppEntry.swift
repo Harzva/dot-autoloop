@@ -711,7 +711,8 @@ private func printHelp() {
     DotCrew \(DotCrewInfo.version) — macOS Menu-Bar App, Cadence Observatory, Zero-Token Watcher, CLI & SEP-1865 stdio MCP Server
 
     Usage:
-      DotCrew [--settings | --observatory]          Launch macOS menu-bar app (inside DotCrew.app)
+      DotCrew [--observatory | --settings | --background]
+                                       Launch macOS app (opens Observatory + menu-bar icon; --background keeps tray-only)
       dotcrew [--data-dir PATH] <command> [options]
 
     Commands:
@@ -726,9 +727,10 @@ private func printHelp() {
       cadence [--report FILE] [--days N] [--source combined|live|report_json] [--project ID]
               [--export-html FILE] [--json]
                                        Compute AutoLoop Cadence Audit JSON or export standalone editorial HTML
-      submit [--mode dot|chatgpt] [--model MODEL] [--project DIR] [--timeout SEC]
-             [--request-id ID] [--window TITLE] [--pid PID] [--prompt TEXT]
-                                       Enqueue a prompt (reads stdin when --prompt omitted)
+      submit [--mode dot|chatgpt] [--model MODEL] [--sol] [--allow-free-fallback]
+             [--project DIR] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
+             [--prompt TEXT]
+                                       Enqueue a prompt (`--sol` targets free GPT-6.2 Sol Instant in ChatGPT mode)
       followup <job_id> [--timeout SEC] [--request-id ID] [--prompt TEXT]
                                        Continue a completed ('done') job in the same conversation
       status <job_id>                  Inspect current job state & client_action (without full answer)
@@ -888,10 +890,6 @@ private func runDoctor(
 
 // MARK: - Headless Daemon Runner
 
-private final class DaemonShutdownFlag {
-  static let semaphore = DispatchSemaphore(value: 0)
-}
-
 private func runDaemon(service: DotCrewService, pollSec: Double) throws -> Int32 {
   guard service.scheduler.acquireDaemonLock() else {
     throw DotProblem(
@@ -913,11 +911,17 @@ private func runDaemon(service: DotCrewService, pollSec: Double) throws -> Int32
   signal(SIGINT, SIG_IGN)
   signal(SIGTERM, SIG_IGN)
 
+  let mainRunLoop = CFRunLoopGetMain()
   let sigQueue = DispatchQueue(label: "DotCrew.signals")
   let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
   let sigtermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
-  sigintSrc.setEventHandler { DaemonShutdownFlag.semaphore.signal() }
-  sigtermSrc.setEventHandler { DaemonShutdownFlag.semaphore.signal() }
+  let stopMainLoop = {
+    if let mainRunLoop {
+      CFRunLoopStop(mainRunLoop)
+    }
+  }
+  sigintSrc.setEventHandler(handler: stopMainLoop)
+  sigtermSrc.setEventHandler(handler: stopMainLoop)
   sigintSrc.resume()
   sigtermSrc.resume()
 
@@ -935,7 +939,9 @@ private func runDaemon(service: DotCrewService, pollSec: Double) throws -> Int32
   }
 
   daemonScheduler.start(pollIntervalSec: pollSec)
-  DaemonShutdownFlag.semaphore.wait()
+  // Keep CFRunLoopRun() active on the main thread so DispatchQueue.main serves
+  // NSWorkspace / NSPasteboard calls made by DotAXEngine on DotCrew.scheduler.
+  CFRunLoopRun()
   daemonScheduler.stop()
   sigintSrc.cancel()
   sigtermSrc.cancel()
@@ -1148,7 +1154,18 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
       }
     }
     let server = DotCrewMCPServer(service: service)
-    server.run()
+    // Run blocking stdio JSON-RPC loop on a dedicated queue while keeping the main
+    // CFRunLoop alive so DispatchQueue.main serves NSWorkspace/NSPasteboard calls
+    // from the embedded scheduler without deadlocking.
+    let mainRunLoop = CFRunLoopGetMain()
+    let mcpQueue = DispatchQueue(label: "DotCrew.mcp.stdio", qos: .userInitiated)
+    mcpQueue.async {
+      server.run()
+      if let mainRunLoop {
+        CFRunLoopStop(mainRunLoop)
+      }
+    }
+    CFRunLoopRun()
     return 0
 
   case "daemon", "serve":
@@ -1316,6 +1333,7 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     var promptArg: String?
     var mode = DotMode.dot
     var model: String?
+    var allowFreeFallback = false
     var project: String?
     var timeoutSec: Int?
     var requestID: String?
@@ -1334,6 +1352,11 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
         }
         mode = parsed
       case "--model": model = try nextFlagValue(rest, index: &i, flag: a)
+      case "--sol", "--instant":
+        mode = .chatgpt
+        model = "gpt-6.2-sol"
+      case "--allow-free-fallback":
+        allowFreeFallback = true
       case "--project": project = try nextFlagValue(rest, index: &i, flag: a)
       case "--timeout", "--timeout-sec":
         guard let v = Int(try nextFlagValue(rest, index: &i, flag: a)) else {
@@ -1362,7 +1385,8 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
       timeoutSec: timeoutSec,
       requestID: requestID,
       windowTitleHint: windowHint,
-      pidHint: pidHint
+      pidHint: pidHint,
+      allowFreeFallback: allowFreeFallback
     )
     try printJSON(res, pretty: pretty)
     return 0
@@ -1583,46 +1607,97 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
   }
 }
 
+// MARK: - GUI Single-Instance Lock Helper
+
+private func acquireGUILock(at paths: DotCrewPaths) -> Int32? {
+  do {
+    try paths.ensureDataDir()
+  } catch {
+    return nil
+  }
+  let fd = Darwin.open(paths.guiLock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+  guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+    if fd >= 0 { Darwin.close(fd) }
+    return nil
+  }
+  return fd
+}
+
+private func releaseGUILock(_ fd: Int32) {
+  guard fd >= 0 else { return }
+  flock(fd, LOCK_UN)
+  Darwin.close(fd)
+}
+
 // MARK: - Process Entrypoint
 
 public func runDotCrewMain() -> Never {
   umask(0o077)
   let rawArgs = Array(CommandLine.arguments.dropFirst())
-  // macOS LaunchServices may pass -psn_0_xxxxx when launching a .app from Finder/Spotlight.
+  // macOS LaunchServices may pass -psn_0_xxxxx or -AppleLanguages when launching a .app from Finder/Spotlight.
   let effectiveArgs = rawArgs.filter { !$0.hasPrefix("-psn_") }
 
   let isMenuBarLaunch =
     Bundle.main.bundleIdentifier != nil
-    && (effectiveArgs.isEmpty || effectiveArgs == ["--settings"] || effectiveArgs == ["--observatory"])
+    && (effectiveArgs.isEmpty
+      || effectiveArgs == ["--settings"]
+      || effectiveArgs == ["--observatory"]
+      || effectiveArgs == ["--background"]
+      || effectiveArgs == ["--menubar-only"])
 
   if isMenuBarLaunch {
     DotCrewPaths.migrateLegacyStorageIfNeeded()
     let launchAction: DotCrewLaunchAction
     if effectiveArgs == ["--settings"] {
       launchAction = .openSettings
-    } else if effectiveArgs == ["--observatory"] {
-      launchAction = .openObservatory
-    } else {
+    } else if effectiveArgs == ["--background"] || effectiveArgs == ["--menubar-only"] {
       launchAction = .none
+    } else {
+      // Opening DotCrew.app directly from Finder / Spotlight / Launchpad opens the Observatory
+      // immediately alongside the menu-bar icon so the app is unmistakably alive and usable.
+      launchAction = .openObservatory
+    }
+
+    let paths = DotCrewPaths.current
+    guard let guiLockFD = acquireGUILock(at: paths) else {
+      // Another DotCrew.app GUI instance is already running: ask it to surface its window cleanly.
+      if launchAction == .openSettings {
+        DotQueueNotify.postOpenSettings()
+      } else {
+        DotQueueNotify.postActivateUI()
+      }
+      Thread.sleep(forTimeInterval: 0.05)
+      exit(0)
     }
 
     do {
       let driver = DotAXEngine()
-      let service = try DotCrewService(driver: driver, paths: .current, binaryName: DotCrewInfo.cliName)
-      guard service.scheduler.acquireDaemonLock() else {
-        exit(73)
+      let service = try DotCrewService(driver: driver, paths: paths, binaryName: DotCrewInfo.cliName)
+      // Only claim `worker.lock` inside the GUI when Accessibility permission is granted;
+      // otherwise stay in Companion mode so a trusted `dotcrew mcp` / `dotcrew daemon` can drive
+      // ChatGPT.app immediately, and auto-promote once Accessibility is granted.
+      let ownsScheduler = AXIsProcessTrusted() && service.scheduler.acquireDaemonLock()
+      if ownsScheduler {
+        _ = try? service.scheduler.bootstrap()
       }
-      _ = try? service.scheduler.bootstrap()
       let app = NSApplication.shared
       app.setActivationPolicy(.accessory)
-      let menuBar = DotCrewMenuBar(service: service, launchAction: launchAction)
+      let menuBar = DotCrewMenuBar(
+        service: service,
+        launchAction: launchAction,
+        ownsScheduler: ownsScheduler
+      )
       app.delegate = menuBar
       withExtendedLifetime(menuBar) {
         app.run()
       }
-      service.scheduler.releaseDaemonLock()
+      if ownsScheduler {
+        service.scheduler.releaseDaemonLock()
+      }
+      releaseGUILock(guiLockFD)
       exit(0)
     } catch {
+      releaseGUILock(guiLockFD)
       fputs("DotCrew launch failed: \(error.localizedDescription)\n", stderr)
       exit(1)
     }

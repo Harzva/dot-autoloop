@@ -7,9 +7,40 @@ import notify
 
 public enum DotQueueNotify {
   public static let queueChangedName = DotCrewInfo.queueChangedNotification
+  public static let activateUIName = DotCrewInfo.activateUINotification
+  public static let openSettingsName = DotCrewInfo.openSettingsNotification
 
   public static func postQueueChanged() {
     _ = notify_post(queueChangedName)
+  }
+
+  public static func postActivateUI() {
+    _ = notify_post(activateUIName)
+  }
+
+  public static func postOpenSettings() {
+    _ = notify_post(openSettingsName)
+  }
+}
+
+public final class DotDarwinObserver {
+  private var token: Int32 = NOTIFY_TOKEN_INVALID
+
+  public init(name: String, queue: DispatchQueue, handler: @escaping () -> Void) {
+    var outToken: Int32 = NOTIFY_TOKEN_INVALID
+    let status = notify_register_dispatch(name, &outToken, queue) { _ in
+      handler()
+    }
+    if status == NOTIFY_STATUS_OK {
+      token = outToken
+    }
+  }
+
+  deinit {
+    if token != NOTIFY_TOKEN_INVALID {
+      notify_cancel(token)
+      token = NOTIFY_TOKEN_INVALID
+    }
   }
 }
 
@@ -115,6 +146,7 @@ public final class QueueStore {
         incomplete INTEGER NOT NULL DEFAULT 0,
         requested_model TEXT,
         actual_model TEXT,
+        fallback_used INTEGER NOT NULL DEFAULT 0,
         model_downgraded INTEGER NOT NULL DEFAULT 0,
         model_downgrade_reason TEXT,
         error_code TEXT,
@@ -124,11 +156,18 @@ public final class QueueStore {
       );
       """
     )
+    // Schema v2 migration: seamlessly add `fallback_used` column to existing v0.1/v0.2 DBs.
+    let existingCols = Set(
+      (try queryLocked("PRAGMA table_info(jobs);")).compactMap { $0["name"] as? String }
+    )
+    if !existingCols.contains("fallback_used") {
+      try execLocked("ALTER TABLE jobs ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;")
+    }
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state_changed ON jobs(state, changed);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs(parent);")
-    try execLocked("PRAGMA user_version = 1;")
+    try execLocked("PRAGMA user_version = 2;")
   }
 
   public convenience init(paths: DotCrewPaths = .current) throws {
@@ -247,9 +286,9 @@ public final class QueueStore {
         INSERT INTO jobs (
           id, created, changed, state, request_json, conversation, parent, dedup,
           answer, partial_answer, incomplete, requested_model, actual_model,
-          model_downgraded, model_downgrade_reason, error_code, error_message,
+          fallback_used, model_downgraded, model_downgrade_reason, error_code, error_message,
           wait_reason, commit_point_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, NULL, NULL, NULL, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL, ?, NULL)
         """,
         [
           .text(jobID),
@@ -351,6 +390,7 @@ public final class QueueStore {
     id: String,
     conversation: String? = nil,
     actualModel: String? = nil,
+    fallbackUsed: Bool? = nil,
     now: Double = Date().timeIntervalSince1970
   ) throws -> JobRecord {
     let conv = Self.nonEmptyTrimmed(conversation)
@@ -362,17 +402,25 @@ public final class QueueStore {
         "invalid_state_transition",
         message: "Cannot mark job \(id) running from state '\(current.state.rawValue)'."
       )
+      let effectiveFallback = fallbackUsed ?? current.fallbackUsed
       try execLocked(
         """
         UPDATE jobs
         SET state = 'running',
             conversation = COALESCE(?, conversation),
             actual_model = COALESCE(?, actual_model),
+            fallback_used = ?,
             wait_reason = NULL,
             changed = ?
         WHERE id = ? AND state IN ('starting', 'sending', 'running')
         """,
-        [Self.sqlText(conv), Self.sqlText(model), .double(now), .text(id)]
+        [
+          Self.sqlText(conv),
+          Self.sqlText(model),
+          .bool(effectiveFallback),
+          .double(now),
+          .text(id),
+        ]
       )
       try dotRequire(sqlite3_changes(db) == 1, "invalid_state_transition")
       return try requireJobLocked(id: id)
@@ -429,6 +477,7 @@ public final class QueueStore {
     id: String,
     answer: String,
     actualModel: String? = nil,
+    fallbackUsed: Bool? = nil,
     modelDowngraded: Bool = false,
     downgradeReason: String? = nil,
     conversation: String? = nil,
@@ -448,6 +497,7 @@ public final class QueueStore {
         "invalid_state_transition",
         message: "Cannot mark job \(id) done from state '\(current.state.rawValue)'."
       )
+      let effectiveFallback = fallbackUsed ?? current.fallbackUsed
       try execLocked(
         """
         UPDATE jobs
@@ -456,6 +506,7 @@ public final class QueueStore {
             partial_answer = NULL,
             incomplete = 0,
             actual_model = COALESCE(?, actual_model),
+            fallback_used = ?,
             model_downgraded = ?,
             model_downgrade_reason = ?,
             conversation = COALESCE(?, conversation),
@@ -468,6 +519,7 @@ public final class QueueStore {
         [
           .text(answer),
           Self.sqlText(model),
+          .bool(effectiveFallback),
           .bool(modelDowngraded),
           Self.sqlText(reason),
           Self.sqlText(conv),
@@ -1015,6 +1067,7 @@ public final class QueueStore {
       incomplete: Self.intValue(row["incomplete"]) != 0,
       requestedModel: row["requested_model"] as? String,
       actualModel: row["actual_model"] as? String,
+      fallbackUsed: Self.intValue(row["fallback_used"]) != 0,
       modelDowngraded: Self.intValue(row["model_downgraded"]) != 0,
       modelDowngradeReason: row["model_downgrade_reason"] as? String,
       errorCode: row["error_code"] as? String,

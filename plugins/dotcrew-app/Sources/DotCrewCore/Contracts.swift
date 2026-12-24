@@ -3,13 +3,15 @@ import Foundation
 // MARK: - Build & Target Constants
 
 public enum DotCrewInfo {
-  public static let version = "0.2.0"
+  public static let version = "0.2.1"
   public static let bundleID = "io.github.harzva.dotcrew"
   public static let appName = "DotCrew"
   public static let cliName = "dotcrew"
   public static let targetBundleID = "com.openai.codex"
   public static let targetAppPath = "/Applications/ChatGPT.app"
   public static let queueChangedNotification = "io.github.harzva.dotcrew.queue-changed"
+  public static let activateUINotification = "io.github.harzva.dotcrew.activate-ui"
+  public static let openSettingsNotification = "io.github.harzva.dotcrew.open-settings"
 }
 
 public typealias DotWorkerInfo = DotCrewInfo
@@ -105,6 +107,7 @@ public struct DotCrewPaths: Equatable, Sendable {
   public var readyJSON: URL { dataDir.appendingPathComponent("ready.json") }
   public var usageJSON: URL { dataDir.appendingPathComponent("usage.json") }
   public var workerLock: URL { dataDir.appendingPathComponent("worker.lock") }
+  public var guiLock: URL { dataDir.appendingPathComponent("gui.lock") }
   public var pausedFlag: URL { dataDir.appendingPathComponent("paused") }
   public var workerLog: URL { dataDir.appendingPathComponent("worker.log") }
 
@@ -127,6 +130,7 @@ public struct DotCrewPaths: Equatable, Sendable {
   public static var readyJSON: URL { current.readyJSON }
   public static var usageJSON: URL { current.usageJSON }
   public static var workerLock: URL { current.workerLock }
+  public static var guiLock: URL { current.guiLock }
   public static var pausedFlag: URL { current.pausedFlag }
   public static var workerLog: URL { current.workerLog }
 }
@@ -437,13 +441,45 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
   }
 
   public func isModelLocked(_ requested: String) -> Bool {
-    let targetSlug = normalizeModelSlug(requested)
+    let targetSlug = QuotaDetector.canonicalModelSlug(requested)
     guard !targetSlug.isEmpty else { return false }
     return models.contains { entry in
       entry.state == .locked
-        && (normalizeModelSlug(entry.slug) == targetSlug
-          || normalizeModelSlug(entry.name) == targetSlug)
+        && (QuotaDetector.canonicalModelSlug(entry.slug) == targetSlug
+          || QuotaDetector.canonicalModelSlug(entry.name) == targetSlug)
     }
+  }
+
+  public func isModelAvailable(_ requested: String) -> Bool {
+    let targetSlug = QuotaDetector.canonicalModelSlug(requested)
+    guard !targetSlug.isEmpty else { return false }
+    let reqIsFreeSol = QuotaDetector.isFreeTierInstantSlug(targetSlug)
+    return models.contains { entry in
+      guard entry.state == .available else { return false }
+      let entrySlug = QuotaDetector.canonicalModelSlug(entry.slug)
+      let nameSlug = QuotaDetector.canonicalModelSlug(entry.name)
+      if entrySlug == targetSlug || nameSlug == targetSlug {
+        return true
+      }
+      if reqIsFreeSol && (QuotaDetector.isFreeTierInstantSlug(entrySlug)
+        || QuotaDetector.isFreeTierInstantSlug(nameSlug))
+      {
+        return true
+      }
+      return false
+    }
+  }
+
+  /// Returns the preferred unlocked free-tier model (prioritizing GPT-6.2 Sol / Instant).
+  public func firstAvailableFreeModel() -> ModelEntry? {
+    if let sol = models.first(where: {
+      $0.state == .available
+        && (QuotaDetector.isFreeTierInstantSlug($0.slug)
+          || QuotaDetector.isFreeTierInstantSlug($0.name))
+    }) {
+      return sol
+    }
+    return models.first(where: { $0.state == .available })
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -470,6 +506,7 @@ public struct JobRequest: Codable, Equatable, Sendable {
   public let timeoutSec: Int
   public let windowTitleHint: String?
   public let pidHint: Int32?
+  public let allowFreeFallback: Bool
 
   public init(
     prompt: String,
@@ -480,7 +517,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
     project: String? = nil,
     timeoutSec: Int = 600,
     windowTitleHint: String? = nil,
-    pidHint: Int32? = nil
+    pidHint: Int32? = nil,
+    allowFreeFallback: Bool = false
   ) {
     self.prompt = prompt
     self.mode = mode
@@ -491,6 +529,37 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.timeoutSec = timeoutSec
     self.windowTitleHint = windowTitleHint
     self.pidHint = pidHint
+    self.allowFreeFallback = allowFreeFallback
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.prompt = try container.decode(String.self, forKey: .prompt)
+    self.mode = try container.decodeIfPresent(DotMode.self, forKey: .mode) ?? .dot
+    self.model = try container.decodeIfPresent(String.self, forKey: .model)
+    self.conversation = try container.decodeIfPresent(String.self, forKey: .conversation)
+    self.previous = try container.decodeIfPresent(String.self, forKey: .previous)
+    self.project = try container.decodeIfPresent(String.self, forKey: .project)
+    self.timeoutSec = try container.decodeIfPresent(Int.self, forKey: .timeoutSec) ?? 600
+    self.windowTitleHint = try container.decodeIfPresent(String.self, forKey: .windowTitleHint)
+    self.pidHint = try container.decodeIfPresent(Int32.self, forKey: .pidHint)
+    self.allowFreeFallback =
+      try container.decodeIfPresent(Bool.self, forKey: .allowFreeFallback) ?? false
+  }
+
+  public func withResolvedModel(_ newModel: String?) -> JobRequest {
+    JobRequest(
+      prompt: prompt,
+      mode: mode,
+      model: newModel,
+      conversation: conversation,
+      previous: previous,
+      project: project,
+      timeoutSec: timeoutSec,
+      windowTitleHint: windowTitleHint,
+      pidHint: pidHint,
+      allowFreeFallback: allowFreeFallback
+    )
   }
 
   public func canonicalJSON() throws -> String {
@@ -510,6 +579,7 @@ public struct JobRequest: Codable, Equatable, Sendable {
     case timeoutSec = "timeout_sec"
     case windowTitleHint = "window_title_hint"
     case pidHint = "pid_hint"
+    case allowFreeFallback = "allow_free_fallback"
   }
 }
 
@@ -527,6 +597,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
   public let incomplete: Bool
   public let requestedModel: String?
   public let actualModel: String?
+  public let fallbackUsed: Bool
   public let modelDowngraded: Bool
   public let modelDowngradeReason: String?
   public let errorCode: String?
@@ -548,6 +619,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     incomplete: Bool = false,
     requestedModel: String? = nil,
     actualModel: String? = nil,
+    fallbackUsed: Bool = false,
     modelDowngraded: Bool = false,
     modelDowngradeReason: String? = nil,
     errorCode: String? = nil,
@@ -568,12 +640,37 @@ public struct JobRecord: Codable, Equatable, Sendable {
     self.incomplete = incomplete
     self.requestedModel = requestedModel
     self.actualModel = actualModel
+    self.fallbackUsed = fallbackUsed
     self.modelDowngraded = modelDowngraded
     self.modelDowngradeReason = modelDowngradeReason
     self.errorCode = errorCode
     self.errorMessage = errorMessage
     self.waitReason = waitReason
     self.commitPointAt = commitPointAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.id = try c.decode(String.self, forKey: .id)
+    self.created = try c.decode(Double.self, forKey: .created)
+    self.changed = try c.decode(Double.self, forKey: .changed)
+    self.state = try c.decode(JobState.self, forKey: .state)
+    self.request = try c.decode(JobRequest.self, forKey: .request)
+    self.conversation = try c.decodeIfPresent(String.self, forKey: .conversation)
+    self.parent = try c.decodeIfPresent(String.self, forKey: .parent)
+    self.dedup = try c.decodeIfPresent(String.self, forKey: .dedup)
+    self.answer = try c.decodeIfPresent(String.self, forKey: .answer)
+    self.partialAnswer = try c.decodeIfPresent(String.self, forKey: .partialAnswer)
+    self.incomplete = try c.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
+    self.requestedModel = try c.decodeIfPresent(String.self, forKey: .requestedModel)
+    self.actualModel = try c.decodeIfPresent(String.self, forKey: .actualModel)
+    self.fallbackUsed = try c.decodeIfPresent(Bool.self, forKey: .fallbackUsed) ?? false
+    self.modelDowngraded = try c.decodeIfPresent(Bool.self, forKey: .modelDowngraded) ?? false
+    self.modelDowngradeReason = try c.decodeIfPresent(String.self, forKey: .modelDowngradeReason)
+    self.errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+    self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+    self.waitReason = try c.decodeIfPresent(String.self, forKey: .waitReason)
+    self.commitPointAt = try c.decodeIfPresent(Double.self, forKey: .commitPointAt)
   }
 
   public var clientAction: ClientAction {
@@ -599,6 +696,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
     case incomplete
     case requestedModel = "requested_model"
     case actualModel = "actual_model"
+    case fallbackUsed = "fallback_used"
     case modelDowngraded = "model_downgraded"
     case modelDowngradeReason = "model_downgrade_reason"
     case errorCode = "error_code"
@@ -1153,6 +1251,7 @@ public struct CadenceAuditReport: Codable, Equatable, Sendable {
   public let plans: [CadencePlanSummary]
   public let footerNote: String
   public let liveJobCount: Int
+  public let solInstantRounds: Int
   public let generatedAt: Double
 
   public init(
@@ -1173,6 +1272,7 @@ public struct CadenceAuditReport: Codable, Equatable, Sendable {
     plans: [CadencePlanSummary] = [],
     footerNote: String = "",
     liveJobCount: Int = 0,
+    solInstantRounds: Int = 0,
     generatedAt: Double = Date().timeIntervalSince1970
   ) {
     self.source = source
@@ -1192,7 +1292,33 @@ public struct CadenceAuditReport: Codable, Equatable, Sendable {
     self.plans = plans
     self.footerNote = footerNote
     self.liveJobCount = liveJobCount
+    self.solInstantRounds = solInstantRounds
     self.generatedAt = generatedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.source = try c.decode(CadenceSourceMode.self, forKey: .source)
+    self.requestedSource = try c.decodeIfPresent(CadenceSourceMode.self, forKey: .requestedSource) ?? .combined
+    self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "DotCrew 持续时长与轮次复盘"
+    self.subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+    self.timezoneLabel = try c.decodeIfPresent(String.self, forKey: .timezoneLabel) ?? "Asia/Shanghai"
+    self.reportPath = try c.decodeIfPresent(String.self, forKey: .reportPath)
+    self.daysWindow = try c.decodeIfPresent(Int.self, forKey: .daysWindow) ?? 15
+    self.rangeLabel = try c.decodeIfPresent(String.self, forKey: .rangeLabel) ?? ""
+    self.axisTicks = try c.decodeIfPresent([CadenceAxisTick].self, forKey: .axisTicks) ?? []
+    self.timelineCutoffFraction = try c.decodeIfPresent(Double.self, forKey: .timelineCutoffFraction)
+    self.timeline = try c.decodeIfPresent([CadenceTimelineItem].self, forKey: .timeline) ?? []
+    self.clockMatrices = try c.decodeIfPresent([CadenceClockMatrix].self, forKey: .clockMatrices) ?? []
+    self.defaultClockProjectID =
+      try c.decodeIfPresent(String.self, forKey: .defaultClockProjectID)
+      ?? self.clockMatrices.first?.projectID
+    self.rhythmRows = try c.decodeIfPresent([CadenceRhythmRow].self, forKey: .rhythmRows) ?? []
+    self.plans = try c.decodeIfPresent([CadencePlanSummary].self, forKey: .plans) ?? []
+    self.footerNote = try c.decodeIfPresent(String.self, forKey: .footerNote) ?? ""
+    self.liveJobCount = try c.decodeIfPresent(Int.self, forKey: .liveJobCount) ?? 0
+    self.solInstantRounds = try c.decodeIfPresent(Int.self, forKey: .solInstantRounds) ?? 0
+    self.generatedAt = try c.decodeIfPresent(Double.self, forKey: .generatedAt) ?? 0
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -1213,6 +1339,7 @@ public struct CadenceAuditReport: Codable, Equatable, Sendable {
     case plans
     case footerNote = "footer_note"
     case liveJobCount = "live_job_count"
+    case solInstantRounds = "sol_instant_rounds"
     case generatedAt = "generated_at"
   }
 }

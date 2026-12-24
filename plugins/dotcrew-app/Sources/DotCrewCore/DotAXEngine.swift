@@ -332,6 +332,7 @@ private struct ParsedDotScreen {
   let menuItems: [ModelMenuItemInput]
   let chromeTexts: [String]
   let errorBanner: String?
+  let modalDialogTitle: String?
   let quota: QuotaSnapshot
 }
 
@@ -397,6 +398,9 @@ public final class DotAXEngine: DotAXDriving {
       if let draft = screen.composerDraftText, !draft.isEmpty {
         return ("draft_present", "Unsent draft is present in ChatGPT composer")
       }
+      if let modal = screen.modalDialogTitle, screen.composer == nil {
+        return ("modal_blocking", "Modal dialog open in ChatGPT.app: \(modal)")
+      }
       if screen.composer == nil && screen.stopButton == nil {
         return ("composer_not_ready", "ChatGPT composer is not visible")
       }
@@ -459,8 +463,16 @@ public final class DotAXEngine: DotAXDriving {
       message: "User is actively interacting with ChatGPT.app"
     )
 
-    // Pre-send quota & model lock check.
-    try validateQuotaBeforeSend(quota: screen.quota, requestedModel: request.model)
+    // Pre-send quota & model lock check (respecting unlocked GPT-6.2 Sol free lane & opt-in fallback).
+    var effectiveModel = request.model
+    let initialResolution = try validateQuotaBeforeSend(
+      quota: screen.quota,
+      requestedModel: effectiveModel,
+      allowFreeFallback: request.allowFreeFallback
+    )
+    if let resolved = initialResolution.effectiveModel {
+      effectiveModel = resolved
+    }
 
     // Refuse to interrupt an active generation.
     try dotRequire(
@@ -468,6 +480,17 @@ public final class DotAXEngine: DotAXDriving {
       "busy_or_draft",
       message: "ChatGPT is currently generating a response"
     )
+
+    // Mode switch (Dot <-> ChatGPT) before conversation routing if needed.
+    if screen.mode != request.mode {
+      screen = try ensureMode(
+        request.mode,
+        on: screen,
+        focusGuard: focusGuard,
+        windowTitleHint: request.windowTitleHint,
+        pidHint: request.pidHint
+      )
+    }
 
     // Conversation routing (strictly pre-commit).
     if let targetConv = request.conversation?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -489,7 +512,14 @@ public final class DotAXEngine: DotAXDriving {
     }
 
     // Re-validate quota & composer state after navigation.
-    try validateQuotaBeforeSend(quota: screen.quota, requestedModel: request.model)
+    let postNavResolution = try validateQuotaBeforeSend(
+      quota: screen.quota,
+      requestedModel: effectiveModel,
+      allowFreeFallback: request.allowFreeFallback
+    )
+    if let resolved = postNavResolution.effectiveModel {
+      effectiveModel = resolved
+    }
     try dotRequire(
       screen.stopButton == nil,
       "busy_or_draft",
@@ -502,7 +532,7 @@ public final class DotAXEngine: DotAXDriving {
     )
 
     // Optional model switch if requested and a model picker is exposed in the UI.
-    if let requestedModel = request.model?.trimmingCharacters(in: .whitespacesAndNewlines),
+    if let requestedModel = effectiveModel?.trimmingCharacters(in: .whitespacesAndNewlines),
       !requestedModel.isEmpty,
       QuotaDetector.canonicalModelSlug(requestedModel) != "auto"
     {
@@ -525,7 +555,11 @@ public final class DotAXEngine: DotAXDriving {
 
     guard let composer = screen.composer else {
       if screen.quota.upgradeRequired || screen.quota.exhausted {
-        try validateQuotaBeforeSend(quota: screen.quota, requestedModel: request.model)
+        _ = try validateQuotaBeforeSend(
+          quota: screen.quota,
+          requestedModel: effectiveModel,
+          allowFreeFallback: request.allowFreeFallback
+        )
       }
       throw DotProblem("composer_not_ready", message: "ChatGPT composer is not available")
     }
@@ -538,6 +572,7 @@ public final class DotAXEngine: DotAXDriving {
 
     // Populate composer safely (preserving user pasteboard if paste fallback is used).
     try populateComposer(
+      pid: screen.penetrated.pid,
       appAX: screen.penetrated.appAX,
       composer: composer,
       isProseMirror: screen.composerIsProseMirror,
@@ -555,7 +590,11 @@ public final class DotAXEngine: DotAXDriving {
       let live = try self.resolveScreen(
         windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
       if live.quota.upgradeRequired || live.quota.exhausted {
-        try self.validateQuotaBeforeSend(quota: live.quota, requestedModel: request.model)
+        _ = try self.validateQuotaBeforeSend(
+          quota: live.quota,
+          requestedModel: effectiveModel,
+          allowFreeFallback: request.allowFreeFallback
+        )
       }
       if live.sendButton != nil && live.sendButtonEnabled {
         return live
@@ -1080,6 +1119,7 @@ public final class DotAXEngine: DotAXDriving {
     var menuItems: [ModelMenuItemInput] = []
     var chromeTexts: [String] = []
     var errorBanner: String?
+    var modalDialogTitle: String?
     var hasDotControls = false
 
     let maxNodes = 6500
@@ -1146,13 +1186,22 @@ public final class DotAXEngine: DotAXDriving {
         return
       }
 
-      // 2. Detect Dot controls / profile panel cues
+      // 2. Detect Dot controls / profile panel cues & blocking modal dialogs
       if label.contains("dot 控件") || label.contains("dot 面板") || label.contains("你的 dot") {
         hasDotControls = true
       }
+      if modalDialogTitle == nil && subrole == "AXApplicationDialog" {
+        let dialogLabel = !label.isEmpty ? label : "dialog"
+        modalDialogTitle = dialogLabel
+      }
 
-      // 3. Open menus (model picker dropdown, etc.)
-      let nowInMenu = inMenu || role == kAXMenuRole || subrole == "AXMenu"
+      // 3. Open menus (model picker dropdown, etc. — exclude mode switcher menu)
+      let isMenuRoot = (role == kAXMenuRole || subrole == "AXMenu")
+      let nowInMenu =
+        inMenu || (isMenuRoot && !isModeSwitcherLabel(label))
+      if isMenuRoot && isModeSwitcherLabel(label) {
+        return
+      }
       if nowInMenu && (role == kAXMenuItemRole || role == kAXButtonRole || role == kAXCheckBoxRole) {
         let val = axString(node, kAXValueAttribute)
         let selected = axBool(node, kAXSelectedAttribute) ?? false
@@ -1203,13 +1252,14 @@ public final class DotAXEngine: DotAXDriving {
         }
       }
 
-      // 7. Model selector button
+      // 7. Model selector button (e.g. `选择 ChatGPT 模型` wrapping child static text `Instant`)
       if modelPickerButton == nil && (role == kAXPopUpButtonRole || role == kAXButtonRole)
+        && label != penetrated.windowTitle && label != penetrated.webAreaTitle
         && isModelPickerAnchor(domId: domId, label: label)
       {
         modelPickerButton = node
         if activeModelHint == nil {
-          activeModelHint = extractModelHint(from: label)
+          activeModelHint = extractModelHint(from: node, fallbackLabel: label)
         }
       }
 
@@ -1241,8 +1291,11 @@ public final class DotAXEngine: DotAXDriving {
 
     walk(penetrated.webArea, depth: 0, inSidebar: false, inConversation: false, inMenu: false)
 
-    // Parse message turns from collected AXDocumentArticle nodes.
-    let messages = articleElements.compactMap(parseMessageArticle)
+    // Parse message turns: Dot mode uses `AXDocumentArticle`; ChatGPT mode uses heading-delimited turns inside `对话`/`Conversation`.
+    var messages = articleElements.compactMap(parseMessageArticle)
+    if messages.isEmpty, let convGroup = conversationGroup {
+      messages = parseChatGPTConversationTurns(in: convGroup)
+    }
 
     // Determine effective composer draft (filtering out ProseMirror placeholder text).
     let draftText: String? = composer.flatMap { box in
@@ -1251,6 +1304,22 @@ public final class DotAXEngine: DotAXDriving {
 
     // Determine mode (`dot` vs `chatgpt`).
     let mode: DotMode = {
+      if let sw = modeSwitcher {
+        let t = (axString(sw, kAXTitleAttribute) + " " + axString(sw, kAXDescriptionAttribute))
+          .lowercased()
+        if t.contains("当前模式：chatgpt") || t.contains("当前模式: chatgpt")
+          || t.contains("current mode: chatgpt")
+        {
+          return .chatgpt
+        }
+        if t.contains("当前模式：dot") || t.contains("当前模式: dot")
+          || t.contains("current mode: dot")
+          || t.contains("当前模式：codex") || t.contains("当前模式: codex")
+          || t.contains("current mode: codex")
+        {
+          return .dot
+        }
+      }
       let winLower = penetrated.windowTitle.lowercased()
       let webLower = penetrated.webAreaTitle.lowercased()
       if hasDotControls || winLower == "dot" || webLower == "dot" {
@@ -1259,12 +1328,8 @@ public final class DotAXEngine: DotAXDriving {
       if let box = composer, axString(box, "AXDOMIdentifier") == "prompt-textarea" {
         return .chatgpt
       }
-      if let sw = modeSwitcher {
-        let t = (axString(sw, kAXTitleAttribute) + " " + axString(sw, kAXDescriptionAttribute))
-          .lowercased()
-        if t.contains("chatgpt") && !hasDotControls && messages.allSatisfy({ $0.sender.lowercased() != "dot" }) {
-          return .chatgpt
-        }
+      if winLower == "chatgpt" || webLower == "chatgpt" {
+        return .chatgpt
       }
       return .dot
     }()
@@ -1303,6 +1368,7 @@ public final class DotAXEngine: DotAXDriving {
       menuItems: menuItems,
       chromeTexts: chromeTexts,
       errorBanner: errorBanner,
+      modalDialogTitle: modalDialogTitle,
       quota: quota
     )
   }
@@ -1413,6 +1479,148 @@ public final class DotAXEngine: DotAXDriving {
     )
   }
 
+  /// Parses ChatGPT-mode conversation turns inside `[AXGroup/AXLandmarkRegion] t="对话"/"Conversation"`,
+  /// where turns are delimited by `AXHeading` markers (`你说：` / `You said:` vs `ChatGPT 说：` / `ChatGPT said:`).
+  private func parseChatGPTConversationTurns(in conversationGroup: AXUIElement) -> [DotMessageTurn] {
+    var turns: [DotMessageTurn] = []
+    var currentSender: String?
+    var currentIsUser = false
+    var currentBlocks: [String] = []
+    var currentInline = ""
+    var currentCopyBtn: AXUIElement?
+
+    func flushInline() {
+      let trimmed = currentInline.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        currentBlocks.append(trimmed)
+      }
+      currentInline = ""
+    }
+
+    func flushTurn() {
+      flushInline()
+      guard let sender = currentSender else { return }
+      let body = currentBlocks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !body.isEmpty {
+        turns.append(
+          DotMessageTurn(
+            sender: sender,
+            isUser: currentIsUser,
+            text: body,
+            copyButton: currentCopyBtn
+          )
+        )
+      }
+      currentSender = nil
+      currentBlocks = []
+      currentCopyBtn = nil
+    }
+
+    func isUserTurnHeading(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower.hasPrefix("你说") || lower.hasPrefix("你說")
+        || lower.hasPrefix("you said")
+    }
+
+    func isAssistantTurnHeading(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower.hasPrefix("chatgpt 说") || lower.hasPrefix("chatgpt 說")
+        || lower.hasPrefix("chatgpt said") || lower.hasPrefix("assistant said")
+    }
+
+    func isTurnBoundaryNoiseHeading(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower == "最新一条回复" || lower == "最新一條回覆" || lower == "latest reply"
+        || lower == "latest response"
+    }
+
+    func isChatGPTDisclaimer(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower.contains("chatgpt 可能会出错") || lower.contains("chatgpt 可能會出錯")
+        || lower.contains("chatgpt can make mistakes")
+    }
+
+    var visited = 0
+    func visit(_ node: AXUIElement, depth: Int) {
+      guard visited < 6000, depth <= 30 else { return }
+      visited += 1
+
+      let role = axString(node, kAXRoleAttribute)
+      let subrole = axString(node, kAXSubroleAttribute)
+      let title = axString(node, kAXTitleAttribute)
+      let desc = axString(node, kAXDescriptionAttribute)
+      let label = !title.isEmpty ? title : desc
+
+      // Do not walk into the composer input or toolbar controls if nested inside the landmark.
+      if role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXPopUpButtonRole {
+        return
+      }
+
+      if role == "AXHeading" {
+        if isUserTurnHeading(label) {
+          flushTurn()
+          currentSender = "你"
+          currentIsUser = true
+          return
+        }
+        if isAssistantTurnHeading(label) {
+          flushTurn()
+          currentSender = "ChatGPT"
+          currentIsUser = false
+          return
+        }
+        if isTurnBoundaryNoiseHeading(label) {
+          flushTurn()
+          return
+        }
+      }
+
+      if role == kAXButtonRole {
+        if currentSender != nil && isCopyButtonLabel(label) {
+          currentCopyBtn = node
+        }
+        return
+      }
+
+      if role == kAXStaticTextRole {
+        guard currentSender != nil else { return }
+        let val = axString(node, kAXValueAttribute)
+        let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if isChatGPTDisclaimer(trimmed) || isTurnBoundaryNoiseHeading(trimmed) {
+          flushTurn()
+          return
+        }
+        if currentBlocks.isEmpty && currentInline.isEmpty
+          && (isUserTurnHeading(trimmed) || isAssistantTurnHeading(trimmed) || isBareDateStamp(trimmed))
+        {
+          return
+        }
+        currentInline += val
+        return
+      }
+
+      let isBlockBoundary =
+        (role == kAXGroupRole && subrole != "AXApplicationGroup" && depth > 1)
+        || role == "AXListItem" || role == kAXRowRole
+      if isBlockBoundary {
+        flushInline()
+      }
+
+      for child in axChildren(node) {
+        visit(child, depth: depth + 1)
+      }
+
+      if isBlockBoundary {
+        flushInline()
+      }
+    }
+
+    visit(conversationGroup, depth: 0)
+    flushTurn()
+    return turns
+  }
+
   private func makeReplySnapshot(
     from screen: ParsedDotScreen,
     requestedConversation: String?
@@ -1470,11 +1678,24 @@ public final class DotAXEngine: DotAXDriving {
 
   // MARK: - Composer Input & Navigation Helpers
 
-  private func validateQuotaBeforeSend(quota: QuotaSnapshot, requestedModel: String?) throws {
-    if quota.upgradeRequired || quota.exhausted {
+  @discardableResult
+  private func validateQuotaBeforeSend(
+    quota: QuotaSnapshot,
+    requestedModel: String?,
+    allowFreeFallback: Bool = false
+  ) throws -> QuotaPolicyResolution {
+    let resolution = DotPolicyEvaluator.evaluateQuotaPolicy(
+      quota: quota,
+      requestedModel: requestedModel,
+      allowFreeFallback: allowFreeFallback
+    )
+    if let block = resolution.block {
       var details: [String: String] = [
         "upgrade_required": quota.upgradeRequired ? "true" : "false"
       ]
+      if let req = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines), !req.isEmpty {
+        details["requested_model"] = req
+      }
       if let reset = quota.resetAtRaw { details["reset_at_raw"] = reset }
       if let iso = quota.resetAtISO { details["reset_at_iso"] = iso }
       if !quota.availableModels.isEmpty {
@@ -1483,29 +1704,77 @@ public final class DotAXEngine: DotAXDriving {
       if !quota.lockedModels.isEmpty {
         details["locked_models"] = quota.lockedModels.joined(separator: ",")
       }
-      throw DotProblem(
-        "quota_exhausted",
-        message: quota.bannerText ?? "ChatGPT usage quota exhausted",
-        details: details
-      )
+      throw DotProblem(block.errorCode, message: block.errorMessage, details: details)
     }
-    if let req = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !req.isEmpty,
-      quota.isModelLocked(req)
-    {
-      var details: [String: String] = ["requested_model": req]
-      if !quota.availableModels.isEmpty {
-        details["available_models"] = quota.availableModels.joined(separator: ",")
-      }
-      if !quota.lockedModels.isEmpty {
-        details["locked_models"] = quota.lockedModels.joined(separator: ",")
-      }
-      throw DotProblem(
-        "model_locked",
-        message: "Requested model '\(req)' is locked on this ChatGPT account",
-        details: details
-      )
+    return resolution
+  }
+
+  private func ensureMode(
+    _ target: DotMode,
+    on screen: ParsedDotScreen,
+    focusGuard: BackgroundFocusGuard,
+    windowTitleHint: String?,
+    pidHint: Int32?
+  ) throws -> ParsedDotScreen {
+    guard screen.mode != target else { return screen }
+    guard let switcher = screen.modeSwitcher else { return screen }
+    let pid = screen.penetrated.pid
+
+    // Radix Popover/Menu in Electron/Chromium opens reliably when the host window is briefly active.
+    dotOnMain {
+      _ = NSRunningApplication(processIdentifier: pid)?.activate()
     }
+    dotNap(0.20)
+    _ = axPress(switcher, timeout: 1.0)
+    dotNap(0.35)
+
+    let menuScreen = try resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)
+    if let itemEl = findOpenModeMenuItem(in: menuScreen.penetrated.webArea, target: target) {
+      _ = axPress(itemEl, timeout: 1.0)
+      dotNap(0.55)
+      _ = focusGuard.restoreIfTargetStoleFocus()
+      return try resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)
+    }
+    // Dismiss open switcher popup cleanly if target item wasn't found.
+    _ = axPress(switcher, timeout: 0.8)
+    _ = focusGuard.restoreIfTargetStoleFocus()
+    return try resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)
+  }
+
+  private func findOpenModeMenuItem(in webArea: AXUIElement, target: DotMode) -> AXUIElement? {
+    var found: AXUIElement?
+    var visited = 0
+    func walk(_ node: AXUIElement, depth: Int, inMenu: Bool) {
+      guard found == nil, visited < 3000, depth <= 35 else { return }
+      visited += 1
+      let role = axString(node, kAXRoleAttribute)
+      let subrole = axString(node, kAXSubroleAttribute)
+      let nowInMenu = inMenu || role == kAXMenuRole || subrole == "AXMenu"
+      if nowInMenu && (role == kAXMenuItemRole || role == kAXButtonRole) {
+        let title = axString(node, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        let desc = axString(node, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = (!title.isEmpty ? title : desc).lowercased()
+        let matched: Bool
+        switch target {
+        case .chatgpt:
+          matched = label == "chatgpt" || label.hasPrefix("chatgpt ") || label.contains("chatgpt")
+        case .dot:
+          matched =
+            label == "dot" || label.hasPrefix("dot ") || label.contains("dot 模式")
+            || label == "codex" || label.hasPrefix("codex ") || label.contains("codex")
+        }
+        if matched && axBool(node, kAXEnabledAttribute) != false {
+          found = node
+          return
+        }
+      }
+      for child in axChildren(node) {
+        walk(child, depth: depth + 1, inMenu: nowInMenu)
+        if found != nil { return }
+      }
+    }
+    walk(webArea, depth: 0, inMenu: false)
+    return found
   }
 
   private func extractComposerDraft(box: AXUIElement, sendButtonEnabled: Bool) -> String? {
@@ -1530,6 +1799,7 @@ public final class DotAXEngine: DotAXDriving {
   }
 
   private func populateComposer(
+    pid: pid_t,
     appAX: AXUIElement,
     composer: AXUIElement,
     isProseMirror: Bool,
@@ -1586,7 +1856,28 @@ public final class DotAXEngine: DotAXDriving {
       }
       if axPress(pasteItem, timeout: 1.0) {
         dotNap(0.18)
-        return
+        let readBack = axString(composer, kAXValueAttribute)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !readBack.isEmpty {
+          return
+        }
+      }
+      // Electron/Chromium drops background Edit->Paste when NSApp.keyWindow is nil;
+      // briefly activate target window for paste (caller's BackgroundFocusGuard restores focus immediately).
+      dotOnMain {
+        _ = NSRunningApplication(processIdentifier: pid)?.activate()
+      }
+      dotNap(0.20)
+      _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      _ = axPress(composer, timeout: 0.5)
+      dotNap(0.12)
+      if let refreshedPaste = findEditPasteMenuItem(appAX), axPress(refreshedPaste, timeout: 1.0) {
+        dotNap(0.22)
+        let readBack = axString(composer, kAXValueAttribute)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !readBack.isEmpty {
+          return
+        }
       }
     }
 
@@ -1720,7 +2011,12 @@ public final class DotAXEngine: DotAXDriving {
         let desc = axString(node, kAXDescriptionAttribute)
         let label = !title.isEmpty ? title : desc
         let slug = QuotaDetector.canonicalModelSlug(label)
-        if !slug.isEmpty && (slug == targetSlug || slug.contains(targetSlug)) {
+        let matchesTarget =
+          !slug.isEmpty
+          && (slug == targetSlug || slug.contains(targetSlug)
+            || (QuotaDetector.isFreeTierInstantSlug(targetSlug)
+              && QuotaDetector.isFreeTierInstantSlug(slug)))
+        if matchesTarget {
           if axBool(node, kAXEnabledAttribute) != false {
             found = node
             return
@@ -1786,7 +2082,10 @@ public final class DotAXEngine: DotAXDriving {
       return true
     }
     let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return ["发送", "發送", "send", "send prompt", "send message"].contains(lower)
+    return [
+      "发送", "發送", "发送提示", "发送消息", "提交",
+      "send", "send prompt", "send message", "submit",
+    ].contains(lower)
   }
 
   private func isStopButton(domId: String, label: String) -> Bool {
@@ -1803,20 +2102,54 @@ public final class DotAXEngine: DotAXDriving {
     if lowerDom.contains("model-switcher") || lowerDom.contains("model-selector") {
       return true
     }
-    let lower = label.lowercased()
-    if lower.contains("切换模式") || lower.contains("switch mode") || lower.contains("项目操作") {
+    let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty || lower.contains("切换模式") || lower.contains("switch mode")
+      || lower.contains("项目操作")
+    {
       return false
     }
-    return lower.contains("模型") || lower.contains("model")
-      || lower.hasPrefix("gpt-") || lower.contains("astra") || lower.contains("sol")
-      || lower.contains("terra")
+    if lower.contains("模型") || lower.contains("model") || lower.hasPrefix("gpt-") {
+      return true
+    }
+    // Whole-word token match so conversation titles like "resolve bug" or "SOL_RESCUE_OK"
+    // are never mistaken for the model picker button.
+    let tokens = Set(
+      lower.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+    )
+    return !tokens.isDisjoint(with: ["astra", "sol", "terra", "instant", "thinking", "fast"])
+  }
+
+  private func extractModelHint(from node: AXUIElement, fallbackLabel: String) -> String? {
+    // ChatGPT Desktop exposes the model picker as an AXPopUpButton titled "选择 ChatGPT 模型"
+    // whose visible pill text (e.g. "Instant", "GPT-6.2 Sol") lives in descendant AXStaticText nodes.
+    var descendantTexts: [String] = []
+    func collectTexts(_ el: AXUIElement, depth: Int) {
+      guard depth <= 5, descendantTexts.count < 8 else { return }
+      let role = axString(el, kAXRoleAttribute)
+      if role == kAXStaticTextRole {
+        let val = axString(el, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !val.isEmpty { descendantTexts.append(val) }
+      }
+      for c in axChildren(el) { collectTexts(c, depth: depth + 1) }
+    }
+    collectTexts(node, depth: 0)
+    for raw in descendantTexts {
+      if let hint = extractModelHint(from: raw) {
+        return hint
+      }
+    }
+    return extractModelHint(from: fallbackLabel)
   }
 
   private func extractModelHint(from label: String) -> String? {
     let cleaned = QuotaDetector.cleanModelDisplayName(label)
     guard !cleaned.isEmpty else { return nil }
     let lower = cleaned.lowercased()
-    if lower == "模型" || lower == "model" || lower == "选择模型" || lower == "choose model" {
+    let genericLabels: Set<String> = [
+      "模型", "model", "选择模型", "choose model",
+      "选择 chatgpt 模型", "choose chatgpt model", "select model", "select chatgpt model",
+    ]
+    if genericLabels.contains(lower) {
       return nil
     }
     return cleaned

@@ -371,6 +371,7 @@ public final class DotCrewMCPServer {
       let requestID = try optString(args, "request_id")
       let windowHint = try optString(args, "window_title_hint")
       let pidHint = try optInt32(args, "pid_hint")
+      let allowFreeFallback = try optBool(args, "allow_free_fallback") ?? false
       let res = try service.submit(
         prompt: prompt,
         mode: mode,
@@ -379,7 +380,8 @@ public final class DotCrewMCPServer {
         timeoutSec: timeoutSec,
         requestID: requestID,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        allowFreeFallback: allowFreeFallback
       )
       return try DotJSON.encodeObject(res)
 
@@ -728,7 +730,7 @@ public final class DotCrewMCPServer {
     [
       "name": "submit",
       "description":
-        "Submit a prompt to macOS ChatGPT.app (Dot or ChatGPT mode). Enforces pre-send quota/model-lock fail-fast and commit-point unconfirmed dedup protection (never resends an unconfirmed request_id). Immediately arm the returned watch_command in a background shell for 0-token wakeup.",
+        "Submit a prompt to macOS ChatGPT.app (Dot or ChatGPT mode). Supports ChatGPT's unlocked GPT-6.2 Sol (Instant) free fast-lane (mode='chatgpt', model='gpt-6.2-sol') even when premium Astra/Terra models are locked; never silently downgrades locked models unless allow_free_fallback=true is explicitly passed. Enforces commit-point unconfirmed dedup protection and returns a 0-token watch_command.",
       "annotations": annotations(
         title: "Submit DotCrew Job",
         readOnly: false,
@@ -748,11 +750,16 @@ public final class DotCrewMCPServer {
             "type": "string",
             "enum": ["dot", "chatgpt"],
             "default": "dot",
-            "description": "Target ChatGPT.app mode ('dot' or 'chatgpt').",
+            "description": "Target ChatGPT.app mode ('dot' or 'chatgpt'). Use 'chatgpt' for the GPT-6.2 Sol (Instant) free fast-lane.",
           ],
           "model": [
             "type": "string",
-            "description": "Optional requested model name or slug (e.g. 'GPT-6.2 Sol', 'gpt-6.3-astra').",
+            "description": "Optional requested model name or slug (e.g. 'gpt-6.2-sol' / 'instant' for free fast-lane, or 'gpt-6.3-astra').",
+          ],
+          "allow_free_fallback": [
+            "type": "boolean",
+            "default": false,
+            "description": "Explicit opt-in: when the requested premium model is locked (and not hard-paywalled), automatically route to unlocked GPT-6.2 Sol (Instant) and set fallback_used=true. Default false (strict no-silent-downgrade).",
           ],
           "project": [
             "type": "string",

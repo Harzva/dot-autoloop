@@ -31,9 +31,11 @@ Use `dotcrew` (from DotCrew's `plugins/dotcrew-app/`, packaged as `DotCrew.app`)
 1. **Check readiness first**: call `health_check` (or `dotcrew probe --json`).
    - If `blocker_code == "chatgpt_window_minimized"`: ask the user to unminimize `ChatGPT.app` (never force-click system UI).
    - If `blocker_code == "draft_present"`: respect the user's unsent draft (`client_action: "ask_user_before_clear_blocker"`).
-   - If `quota.exhausted == true` or `upgrade_required == true`: stop before sending and report `available_models`, `locked_models`, and `reset_at_raw` (`client_action: "switch_model_or_wait_quota"`).
+   - If `quota.exhausted == true` and `upgrade_required == true`: stop before sending and report `available_models`, `locked_models`, and `reset_at_raw` (`client_action: "switch_model_or_wait_quota"`).
+   - If `quota.exhausted == true` and `upgrade_required == false` while `GPT-6.2 Sol` is unlocked: explicit requests for `mode="chatgpt", model="gpt-6.2-sol"` (or CLI `dotcrew submit --sol`) pass through on the free Instant fast-lane; requesting a locked premium model (`gpt-6.3-astra`) still fails fast with `model_locked` unless `allow_free_fallback=true` is explicitly passed (which records `fallback_used: true`).
 2. **Submit or Follow Up**:
-   - New task: `submit(prompt=..., mode="dot"|"chatgpt", model=..., request_id=<unique_id>, window_title_hint=..., pid_hint=...)`.
+   - New task: `submit(prompt=..., mode="dot"|"chatgpt", model=..., allow_free_fallback=false, request_id=<unique_id>, window_title_hint=..., pid_hint=...)`.
+   - Free fast-lane shortcut: CLI `dotcrew submit --sol --prompt "..."` or MCP `submit(prompt=..., mode="chatgpt", model="gpt-6.2-sol")`.
    - Continue existing completed job: `followup(job_id=<done_job_id>, prompt=..., request_id=<unique_id>)`.
 3. **Arm Zero-Token Watcher Immediately**:
    - Right after `submit` / `followup` returns `watch_command`, run it in a background shell (`dotcrew watch <job_id...>`) so waiting consumes **0 LLM tokens** and wakes the caller the instant any job finishes, blocks, or turns `unconfirmed`.

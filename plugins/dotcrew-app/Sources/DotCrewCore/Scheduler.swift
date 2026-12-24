@@ -95,6 +95,7 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
   public let incomplete: Bool
   public let requestedModel: String?
   public let actualModel: String?
+  public let fallbackUsed: Bool
   public let modelDowngraded: Bool
   public let modelDowngradeReason: String?
   public let errorCode: String?
@@ -126,6 +127,7 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     incomplete: Bool = false,
     requestedModel: String? = nil,
     actualModel: String? = nil,
+    fallbackUsed: Bool = false,
     modelDowngraded: Bool = false,
     modelDowngradeReason: String? = nil,
     errorCode: String? = nil,
@@ -156,6 +158,7 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.incomplete = incomplete
     self.requestedModel = requestedModel
     self.actualModel = actualModel
+    self.fallbackUsed = fallbackUsed
     self.modelDowngraded = modelDowngraded
     self.modelDowngradeReason = modelDowngradeReason
     self.errorCode = errorCode
@@ -188,6 +191,7 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     case incomplete
     case requestedModel = "requested_model"
     case actualModel = "actual_model"
+    case fallbackUsed = "fallback_used"
     case modelDowngraded = "model_downgraded"
     case modelDowngradeReason = "model_downgrade_reason"
     case errorCode = "error_code"
@@ -403,6 +407,25 @@ public struct QuotaBlockDecision: Equatable, Sendable {
   public let quota: QuotaSnapshot
 }
 
+public struct QuotaPolicyResolution: Equatable, Sendable {
+  public let block: QuotaBlockDecision?
+  public let effectiveModel: String?
+  public let fallbackUsed: Bool
+  public let freeFastLane: Bool
+
+  public init(
+    block: QuotaBlockDecision? = nil,
+    effectiveModel: String? = nil,
+    fallbackUsed: Bool = false,
+    freeFastLane: Bool = false
+  ) {
+    self.block = block
+    self.effectiveModel = effectiveModel
+    self.fallbackUsed = fallbackUsed
+    self.freeFastLane = freeFastLane
+  }
+}
+
 public struct ModelDowngradeCheck: Equatable, Sendable {
   public let downgraded: Bool
   public let reason: String?
@@ -433,46 +456,135 @@ public enum DotPolicyEvaluator {
     recoverablePreCommitBlockers.contains(code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
   }
 
-  /// Evaluates quota wall and requested model lock BEFORE send.
-  /// Returns a `QuotaBlockDecision` with `errorCode = "model_locked"` or `"quota_exhausted"` when blocked.
-  public static func evaluateQuotaBlock(
+  /// Evaluates quota wall, model lock, and explicit GPT-6.2 Sol (Instant) free fast-lane routing.
+  /// Rules:
+  /// 1. Hard paywall (`upgradeRequired == true`, e.g. "升级订阅以继续") ALWAYS blocks.
+  /// 2. Locked requested model (`isModelLocked`) blocks with `model_locked` unless `allowFreeFallback == true`
+  ///    and an unlocked free model is available (transparently returning `fallbackUsed = true`).
+  /// 3. Soft quota exhaustion (`exhausted == true && !upgradeRequired`, e.g. Astra/Terra locked while
+  ///    `GPT-6.2 Sol ✓` remains unlocked) permits explicit unlocked free-model requests (or opt-in fallback).
+  public static func evaluateQuotaPolicy(
     quota: QuotaSnapshot,
-    requestedModel: String?
-  ) -> QuotaBlockDecision? {
-    if let reqRaw = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines),
-      !reqRaw.isEmpty
-    {
-      let slug = normalizeModelSlug(reqRaw)
-      if slug != "auto" && slug != "default" && quota.isModelLocked(reqRaw) {
-        let availText = quota.availableModels.isEmpty
-          ? "none detected"
-          : quota.availableModels.joined(separator: ", ")
-        let resetText = quota.resetAtRaw.map { " Reset: \($0)." } ?? ""
-        return QuotaBlockDecision(
-          errorCode: "model_locked",
-          errorMessage: "Requested model '\(reqRaw)' is locked. Available models: \(availText).\(resetText)",
-          quota: quota
-        )
-      }
-    }
+    requestedModel: String?,
+    allowFreeFallback: Bool = false
+  ) -> QuotaPolicyResolution {
+    let trimmedReq = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let reqNonEmpty = (trimmedReq?.isEmpty == false) ? trimmedReq : nil
+    let reqSlug = reqNonEmpty.map { QuotaDetector.canonicalModelSlug($0) } ?? ""
+    let isExplicitModel = !reqSlug.isEmpty && reqSlug != "auto" && reqSlug != "default"
 
-    if quota.exhausted || quota.upgradeRequired {
+    // 1. Hard subscription paywall (composer removed): never bypass.
+    if quota.upgradeRequired {
       let banner = quota.bannerText?.trimmingCharacters(in: .whitespacesAndNewlines)
       let resetPart = quota.resetAtRaw.map { " Resets at: \($0)." } ?? ""
-      let msg: String
-      if let banner, !banner.isEmpty {
-        msg = "Quota exhausted: \(banner).\(resetPart)"
-      } else {
-        msg = "Quota exhausted or subscription upgrade required.\(resetPart)"
-      }
-      return QuotaBlockDecision(
-        errorCode: "quota_exhausted",
-        errorMessage: msg,
-        quota: quota
+      let msg = (banner?.isEmpty == false)
+        ? "Quota exhausted: \(banner!).\(resetPart)"
+        : "Subscription upgrade required to continue.\(resetPart)"
+      return QuotaPolicyResolution(
+        block: QuotaBlockDecision(
+          errorCode: "quota_exhausted",
+          errorMessage: msg,
+          quota: quota
+        ),
+        effectiveModel: reqNonEmpty
       )
     }
 
-    return nil
+    // 2. Explicitly requested locked model: fail fast unless caller explicitly opted into free fallback.
+    if isExplicitModel, let reqRaw = reqNonEmpty, quota.isModelLocked(reqRaw) {
+      if allowFreeFallback, let freeModel = quota.firstAvailableFreeModel() {
+        return QuotaPolicyResolution(
+          block: nil,
+          effectiveModel: freeModel.name,
+          fallbackUsed: true,
+          freeFastLane: QuotaDetector.isFreeTierInstantSlug(freeModel.slug)
+        )
+      }
+      let availText = quota.availableModels.isEmpty
+        ? "none detected"
+        : quota.availableModels.joined(separator: ", ")
+      let resetText = quota.resetAtRaw.map { " Reset: \($0)." } ?? ""
+      let hintText = quota.availableModels.isEmpty
+        ? ""
+        : " Pass model='\(quota.firstAvailableFreeModel()?.name ?? "GPT-6.2 Sol")' or allow_free_fallback=true to use the free lane."
+      return QuotaPolicyResolution(
+        block: QuotaBlockDecision(
+          errorCode: "model_locked",
+          errorMessage: "Requested model '\(reqRaw)' is locked. Available models: \(availText).\(resetText)\(hintText)",
+          quota: quota
+        ),
+        effectiveModel: reqRaw
+      )
+    }
+
+    // 3. Soft quota exhaustion (premium models locked, free model like GPT-6.2 Sol unlocked).
+    if quota.exhausted {
+      if isExplicitModel, let reqRaw = reqNonEmpty {
+        let explicitlyAvailable = quota.isModelAvailable(reqRaw)
+        let explicitFreeSol =
+          QuotaDetector.isFreeTierInstantSlug(reqRaw) && !quota.isModelLocked(reqRaw)
+        if explicitlyAvailable || explicitFreeSol {
+          return QuotaPolicyResolution(
+            block: nil,
+            effectiveModel: reqRaw,
+            fallbackUsed: false,
+            freeFastLane: QuotaDetector.isFreeTierInstantSlug(reqRaw)
+          )
+        }
+      }
+
+      if allowFreeFallback, let freeModel = quota.firstAvailableFreeModel() {
+        return QuotaPolicyResolution(
+          block: nil,
+          effectiveModel: freeModel.name,
+          fallbackUsed: true,
+          freeFastLane: QuotaDetector.isFreeTierInstantSlug(freeModel.slug)
+        )
+      }
+
+      let banner = quota.bannerText?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let resetPart = quota.resetAtRaw.map { " Resets at: \($0)." } ?? ""
+      let freeHint: String
+      if let freeModel = quota.firstAvailableFreeModel() {
+        freeHint = " Unlocked free model available: \(freeModel.name) (pass --sol / model='\(freeModel.name)' or allow_free_fallback=true)."
+      } else {
+        freeHint = ""
+      }
+      let msg: String
+      if let banner, !banner.isEmpty {
+        msg = "Quota exhausted: \(banner).\(resetPart)\(freeHint)"
+      } else {
+        msg = "Quota exhausted.\(resetPart)\(freeHint)"
+      }
+      return QuotaPolicyResolution(
+        block: QuotaBlockDecision(
+          errorCode: "quota_exhausted",
+          errorMessage: msg,
+          quota: quota
+        ),
+        effectiveModel: reqNonEmpty
+      )
+    }
+
+    return QuotaPolicyResolution(
+      block: nil,
+      effectiveModel: reqNonEmpty,
+      fallbackUsed: false,
+      freeFastLane: QuotaDetector.isFreeTierInstantSlug(reqNonEmpty)
+    )
+  }
+
+  /// Backwards-compatible wrapper evaluating quota wall and requested model lock BEFORE send.
+  public static func evaluateQuotaBlock(
+    quota: QuotaSnapshot,
+    requestedModel: String?,
+    allowFreeFallback: Bool = false
+  ) -> QuotaBlockDecision? {
+    evaluateQuotaPolicy(
+      quota: quota,
+      requestedModel: requestedModel,
+      allowFreeFallback: allowFreeFallback
+    ).block
   }
 
   /// Compares `requested_model` against `actual_model` and surfaces `MODEL_DOWNGRADED`.
@@ -508,8 +620,12 @@ public final class DotCrewScheduler {
 
   private let clock: () -> Double
   private let tickLock = NSRecursiveLock()
+  private let lifecycleLock = NSLock()
   private let serialQueue = DispatchQueue(label: "DotCrew.scheduler", qos: .userInitiated)
   private var runningTracker: [String: RunningJobState] = [:]
+  private var preCommitBackoffUntil: [String: Double] = [:]
+  private var notifyScheduled = false
+  private var lastInternalMutationUptime: Double = 0
   private var timer: DispatchSourceTimer?
   private var notifyObserver: DotQueueObserver?
   private var lockFD: Int32 = -1
@@ -590,13 +706,24 @@ public final class DotCrewScheduler {
   }
 
   public func start(pollIntervalSec: Double = 1.0) {
-    tickLock.lock()
-    defer { tickLock.unlock() }
+    lifecycleLock.lock()
+    defer { lifecycleLock.unlock() }
     guard timer == nil else { return }
 
     let clampedInterval = max(0.05, min(pollIntervalSec, 30.0))
     notifyObserver = DotQueueObserver(queue: serialQueue) { [weak self] in
-      _ = self?.tick()
+      guard let self else { return }
+      // Ignore self-posted queue notifications caused by our own claim/requeue mutations
+      // to prevent an infinite hot spin loop when a queued job hits a recoverable blocker.
+      let sinceInternal = ProcessInfo.processInfo.systemUptime - self.lastInternalMutationUptime
+      if sinceInternal < 0.25 { return }
+      guard !self.notifyScheduled else { return }
+      self.notifyScheduled = true
+      self.serialQueue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        guard let self else { return }
+        self.notifyScheduled = false
+        _ = self.tick()
+      }
     }
     let source = DispatchSource.makeTimerSource(queue: serialQueue)
     source.schedule(
@@ -612,11 +739,11 @@ public final class DotCrewScheduler {
   }
 
   public func stop() {
-    tickLock.lock()
+    lifecycleLock.lock()
     let activeTimer = timer
     timer = nil
     notifyObserver = nil
-    tickLock.unlock()
+    lifecycleLock.unlock()
     activeTimer?.cancel()
   }
 
@@ -633,11 +760,20 @@ public final class DotCrewScheduler {
     var blockerReason: String?
     var mode: DotMode?
     var activeModel: String?
+    var didMutateQueue = false
+
+    defer {
+      if didMutateQueue {
+        lastInternalMutationUptime = ProcessInfo.processInfo.systemUptime
+      }
+    }
 
     do {
       // 1. Honor cancel flags on queued jobs immediately.
       let queuedBefore = try store.queuedJobs()
       for job in queuedBefore where isCancelRequested(job.id) {
+        didMutateQueue = true
+        lastInternalMutationUptime = ProcessInfo.processInfo.systemUptime
         try store.markCanceled(
           id: job.id,
           partialAnswer: job.partialAnswer,
@@ -645,6 +781,7 @@ public final class DotCrewScheduler {
           errorMessage: "Queued job canceled before dispatch.",
           now: now
         )
+        preCommitBackoffUntil.removeValue(forKey: job.id)
         clearCancelFlag(job.id)
       }
 
@@ -652,20 +789,32 @@ public final class DotCrewScheduler {
       let activeNow = try store.activeJobs()
       let runningJobs = activeNow.filter { $0.state == .running }
       for job in runningJobs {
+        didMutateQueue = true
+        lastInternalMutationUptime = ProcessInfo.processInfo.systemUptime
         try pollRunningJob(job)
       }
 
-      // 3. Dispatch next queued job if capacity allows and not paused.
+      // 3. Dispatch next eligible (non-backed-off) queued job if capacity allows and not paused.
       if !paused {
         let postPollActive = try store.activeJobs()
         let inFlightCount = postPollActive.filter { $0.state.isInFlight }.count
         let maxRunning = max(1, settings.maxRunning)
-        if inFlightCount < maxRunning, let claimed = try store.claimNextQueued(now: clock()) {
-          let outcome = dispatchClaimedJob(claimed)
-          if let bc = outcome.blockerCode {
-            blockerCode = bc
-            blockerReason = outcome.blockerReason
+        let checkNow = clock()
+        let queuedJobs = postPollActive.filter { $0.state == .queued }
+        if inFlightCount < maxRunning,
+          let eligible = queuedJobs.first(where: { (preCommitBackoffUntil[$0.id] ?? 0) <= checkNow })
+        {
+          didMutateQueue = true
+          lastInternalMutationUptime = ProcessInfo.processInfo.systemUptime
+          if let claimed = try store.claimQueued(id: eligible.id, now: checkNow) {
+            let outcome = dispatchClaimedJob(claimed)
+            if let bc = outcome.blockerCode {
+              blockerCode = bc
+              blockerReason = outcome.blockerReason
+            }
           }
+        } else if let blockedJob = queuedJobs.first(where: { $0.waitReason != nil }) {
+          blockerCode = blockedJob.waitReason
         }
       }
 
@@ -763,15 +912,19 @@ public final class DotCrewScheduler {
       return (nil, nil)
     }
 
-    // Pre-send Quota Wall Guard (live quota check with cached fallback)
+    // Pre-send Quota Wall Guard (live quota check with cached fallback + GPT-6.2 Sol free lane)
+    var effectiveRequest = job.request
+    var fallbackUsed = job.fallbackUsed
     if let quota = resolveQuotaForCheck(
       windowTitleHint: job.request.windowTitleHint,
       pidHint: job.request.pidHint
     ) {
-      if let block = DotPolicyEvaluator.evaluateQuotaBlock(
+      let resolution = DotPolicyEvaluator.evaluateQuotaPolicy(
         quota: quota,
-        requestedModel: job.requestedModel
-      ) {
+        requestedModel: job.requestedModel,
+        allowFreeFallback: job.request.allowFreeFallback
+      )
+      if let block = resolution.block {
         _ = try? store.markError(
           id: job.id,
           errorCode: block.errorCode,
@@ -781,11 +934,15 @@ public final class DotCrewScheduler {
         )
         return (block.errorCode, block.errorMessage)
       }
+      if resolution.fallbackUsed, let resolvedModel = resolution.effectiveModel {
+        effectiveRequest = job.request.withResolvedModel(resolvedModel)
+        fallbackUsed = true
+      }
     }
 
     var commitPointReached = false
     do {
-      let sendResult = try driver.sendPrompt(request: job.request) {
+      let sendResult = try driver.sendPrompt(request: effectiveRequest) {
         if self.isCancelRequested(job.id) {
           throw DotProblem("canceled_before_send", message: "Job canceled right before send commit point.")
         }
@@ -799,10 +956,12 @@ public final class DotCrewScheduler {
       }
 
       let now = clock()
+      preCommitBackoffUntil.removeValue(forKey: job.id)
       _ = try store.markRunning(
         id: job.id,
         conversation: sendResult.conversation,
-        actualModel: sendResult.actualModel,
+        actualModel: sendResult.actualModel ?? (fallbackUsed ? effectiveRequest.model : nil),
+        fallbackUsed: fallbackUsed,
         now: now
       )
       runningTracker[job.id] = RunningJobState(
@@ -867,10 +1026,15 @@ public final class DotCrewScheduler {
       }
 
       if DotPolicyEvaluator.isRecoverablePreCommitBlocker(code) {
-        _ = try? store.requeue(id: job.id, waitReason: code, now: clock())
+        let now = clock()
+        let cooldownSec: Double = (code == "accessibility_required") ? 5.0 : 2.0
+        preCommitBackoffUntil[job.id] = now + cooldownSec
+        lastInternalMutationUptime = ProcessInfo.processInfo.systemUptime
+        _ = try? store.requeue(id: job.id, waitReason: code, now: now)
         return (code, message)
       }
 
+      preCommitBackoffUntil.removeValue(forKey: job.id)
       _ = try? store.markError(
         id: job.id,
         errorCode: code,
@@ -961,19 +1125,25 @@ public final class DotCrewScheduler {
 
     let freshText: String? = isBaselineRepeat ? nil : candidateText
 
-    // 2. Check quota exhaustion banner observed mid-generation.
+    // 2. Check quota exhaustion banner observed mid-generation (allow free Sol/Instant lane when not hard-blocked).
     if let replyQuota = reply.quota, replyQuota.exhausted || replyQuota.upgradeRequired {
-      let partial = freshText ?? Self.nonEmpty(job.partialAnswer)
-      let msg = replyQuota.bannerText ?? "Quota exhausted during generation."
-      _ = try store.markError(
-        id: job.id,
-        errorCode: "quota_exhausted",
-        errorMessage: msg,
-        partialAnswer: partial,
-        now: now
-      )
-      runningTracker.removeValue(forKey: job.id)
-      return
+      let midTarget = job.fallbackUsed ? (job.actualModel ?? "gpt-6.2-sol") : job.requestedModel
+      if let midBlock = DotPolicyEvaluator.evaluateQuotaPolicy(
+        quota: replyQuota,
+        requestedModel: midTarget,
+        allowFreeFallback: job.request.allowFreeFallback || job.fallbackUsed
+      ).block {
+        let partial = freshText ?? Self.nonEmpty(job.partialAnswer)
+        _ = try store.markError(
+          id: job.id,
+          errorCode: midBlock.errorCode,
+          errorMessage: midBlock.errorMessage,
+          partialAnswer: partial,
+          now: now
+        )
+        runningTracker.removeValue(forKey: job.id)
+        return
+      }
     }
 
     // 3. Check explicit error banner mid-generation (preserve partial text!).
@@ -1024,14 +1194,22 @@ public final class DotCrewScheduler {
     // 5. Not generating anymore: if we have a new reply, finalize as `done` (with downgrade check).
     if let finalAnswer = freshText {
       let effectiveModel = Self.nonEmpty(reply.actualModel) ?? Self.nonEmpty(job.actualModel)
-      let downgrade = DotPolicyEvaluator.detectModelDowngrade(
-        requested: job.requestedModel,
-        actual: effectiveModel
-      )
+      // When the caller explicitly opted into free fallback (`fallbackUsed == true`), compare against
+      // the opted-in free target rather than raising an unexpected `MODEL_DOWNGRADED` error.
+      let downgrade: ModelDowngradeCheck
+      if job.fallbackUsed && QuotaDetector.isFreeTierInstantSlug(effectiveModel) {
+        downgrade = ModelDowngradeCheck(downgraded: false, reason: nil, errorCode: nil)
+      } else {
+        downgrade = DotPolicyEvaluator.detectModelDowngrade(
+          requested: job.requestedModel,
+          actual: effectiveModel
+        )
+      }
       _ = try store.markDone(
         id: job.id,
         answer: finalAnswer,
         actualModel: effectiveModel,
+        fallbackUsed: job.fallbackUsed,
         modelDowngraded: downgrade.downgraded,
         downgradeReason: downgrade.reason,
         conversation: reply.conversation ?? job.conversation,
@@ -1299,7 +1477,8 @@ public final class DotCrewService {
     timeoutSec: Int? = nil,
     requestID: String? = nil,
     windowTitleHint: String? = nil,
-    pidHint: Int32? = nil
+    pidHint: Int32? = nil,
+    allowFreeFallback: Bool = false
   ) throws -> DotJobResponse {
     let cleanedPrompt = try validatePrompt(prompt)
     let resolvedTimeout = try validateTimeout(timeoutSec ?? settings.defaultTimeoutSec)
@@ -1317,7 +1496,8 @@ public final class DotCrewService {
       project: resolvedProject,
       timeoutSec: resolvedTimeout,
       windowTitleHint: resolvedWindowHint,
-      pidHint: pidHint
+      pidHint: pidHint,
+      allowFreeFallback: allowFreeFallback
     )
 
     // 1. Idempotency + Commit-Point Iron Rule check BEFORE quota or enqueue.
@@ -1346,32 +1526,39 @@ public final class DotCrewService {
       )
     }
 
-    // 2. Pre-send Quota Wall Guard: fail fast BEFORE send if quota exhausted or model locked.
+    // 2. Pre-send Quota Wall Guard: fail fast BEFORE send unless free Sol lane or opt-in fallback applies.
+    var fallbackHint = false
     if let quota = scheduler.resolveQuotaForCheck(
       windowTitleHint: resolvedWindowHint,
       pidHint: pidHint
-    ),
-      let block = DotPolicyEvaluator.evaluateQuotaBlock(quota: quota, requestedModel: resolvedModel)
-    {
-      let now = clock()
-      let (enqueued, _) = try store.enqueueWithStatus(
-        request: request,
-        dedup: normalizedRequestID,
-        parent: nil,
-        now: now
+    ) {
+      let resolution = DotPolicyEvaluator.evaluateQuotaPolicy(
+        quota: quota,
+        requestedModel: resolvedModel,
+        allowFreeFallback: allowFreeFallback
       )
-      let failed = try store.markError(
-        id: enqueued.id,
-        errorCode: block.errorCode,
-        errorMessage: block.errorMessage,
-        partialAnswer: nil,
-        now: now
-      )
-      return makeJobResponse(
-        failed,
-        includeAnswer: false,
-        quotaOverride: quota
-      )
+      if let block = resolution.block {
+        let now = clock()
+        let (enqueued, _) = try store.enqueueWithStatus(
+          request: request,
+          dedup: normalizedRequestID,
+          parent: nil,
+          now: now
+        )
+        let failed = try store.markError(
+          id: enqueued.id,
+          errorCode: block.errorCode,
+          errorMessage: block.errorMessage,
+          partialAnswer: nil,
+          now: now
+        )
+        return makeJobResponse(
+          failed,
+          includeAnswer: false,
+          quotaOverride: quota
+        )
+      }
+      fallbackHint = resolution.fallbackUsed
     }
 
     // 3. Enqueue cleanly into SQLite WAL.
@@ -1386,7 +1573,8 @@ public final class DotCrewService {
       job,
       includeAnswer: false,
       deduplicated: deduped,
-      resendBlocked: resendBlocked
+      resendBlocked: resendBlocked,
+      fallbackOverride: fallbackHint
     )
   }
 
@@ -1454,7 +1642,8 @@ public final class DotCrewService {
       project: parent.request.project,
       timeoutSec: resolvedTimeout,
       windowTitleHint: parent.request.windowTitleHint,
-      pidHint: parent.request.pidHint
+      pidHint: parent.request.pidHint,
+      allowFreeFallback: parent.request.allowFreeFallback
     )
 
     // 3. Pre-send Quota Wall Guard.
@@ -1462,7 +1651,11 @@ public final class DotCrewService {
       windowTitleHint: request.windowTitleHint,
       pidHint: request.pidHint
     ),
-      let block = DotPolicyEvaluator.evaluateQuotaBlock(quota: quota, requestedModel: request.model)
+      let block = DotPolicyEvaluator.evaluateQuotaBlock(
+        quota: quota,
+        requestedModel: request.model,
+        allowFreeFallback: request.allowFreeFallback
+      )
     {
       let now = clock()
       let (enqueued, _) = try store.enqueueWithStatus(
@@ -2078,7 +2271,8 @@ public final class DotCrewService {
     resendBlocked: Bool = false,
     recovered: Bool = false,
     quotaOverride: QuotaSnapshot? = nil,
-    extraErrorMessage: String? = nil
+    extraErrorMessage: String? = nil,
+    fallbackOverride: Bool = false
   ) -> DotJobResponse {
     let now = clock()
     let endTS = job.state.isActive ? now : job.changed
@@ -2087,11 +2281,17 @@ public final class DotCrewService {
     let verifiedAnswer: String? = (includeAnswer && job.state == .done) ? job.answer : nil
     let partialAnswer: String? = job.state == .done ? nil : DotScheduler.nonEmpty(job.partialAnswer)
     let incomplete: Bool = job.state == .done ? false : (job.incomplete || partialAnswer != nil)
+    let effectiveFallbackUsed = job.fallbackUsed || fallbackOverride
 
-    let downgrade = DotPolicyEvaluator.detectModelDowngrade(
-      requested: job.requestedModel,
-      actual: job.actualModel
-    )
+    let downgrade: ModelDowngradeCheck
+    if effectiveFallbackUsed && QuotaDetector.isFreeTierInstantSlug(job.actualModel) {
+      downgrade = ModelDowngradeCheck(downgraded: false, reason: nil, errorCode: nil)
+    } else {
+      downgrade = DotPolicyEvaluator.detectModelDowngrade(
+        requested: job.requestedModel,
+        actual: job.actualModel
+      )
+    }
     let isDowngraded = job.modelDowngraded || downgrade.downgraded
     let downgradeReason = job.modelDowngradeReason ?? downgrade.reason
 
@@ -2158,6 +2358,7 @@ public final class DotCrewService {
       incomplete: incomplete,
       requestedModel: job.requestedModel,
       actualModel: job.actualModel,
+      fallbackUsed: effectiveFallbackUsed,
       modelDowngraded: isDowngraded,
       modelDowngradeReason: downgradeReason,
       errorCode: effectiveErrorCode,

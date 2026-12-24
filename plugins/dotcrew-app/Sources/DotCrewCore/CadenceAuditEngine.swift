@@ -430,6 +430,8 @@ public enum CadenceAuditEngine {
       timeZone: effectiveTZ
     )
 
+    let solInstantRounds = filteredLiveJobs.filter(Self.isExecutedSolInstantJob).count
+
     return CadenceAuditReport(
       source: actualSource,
       requestedSource: requestedSource,
@@ -448,6 +450,7 @@ public enum CadenceAuditEngine {
       plans: parsedPlans,
       footerNote: footerNote,
       liveJobCount: filteredLiveJobs.count,
+      solInstantRounds: solInstantRounds,
       generatedAt: now.timeIntervalSince1970
     )
   }
@@ -1512,6 +1515,37 @@ public enum CadenceAuditEngine {
       )
     )
 
+    // Dedicated Booktabs row for GPT-6.2 Sol (Instant) free fast-lane jobs when present.
+    let solJobs = jobs.filter(Self.isExecutedSolInstantJob).sorted { $0.created < $1.created }
+    if !solJobs.isEmpty {
+      let solStart = Date(timeIntervalSince1970: solJobs.first!.created)
+      let solEnd = solJobs.map { Date(timeIntervalSince1970: max($0.created, $0.changed)) }.max() ?? solStart
+      let solSpanMin = max(0.0, solEnd.timeIntervalSince(solStart) / 60.0)
+      let solTimestamps = solJobs.map { Date(timeIntervalSince1970: $0.created) }
+      let solMedian = computeMedian(consecutiveGapsMinutes(solTimestamps).filter { $0 > 0 })
+      let cal = gregorianCalendar(in: timeZone)
+      let solNightCount = solTimestamps.filter { cal.component(.hour, from: $0) < 7 }.count
+      let solDone = solJobs.filter { $0.state == .done }.count
+      let solFallback = solJobs.filter(\.fallbackUsed).count
+      var solNotes: [String] = ["\(solDone)/\(solJobs.count) 完成"]
+      if solFallback > 0 { solNotes.append("降级回落 \(solFallback) 轮") }
+
+      rhythmRows.append(
+        CadenceRhythmRow(
+          id: "sol_instant_lane",
+          category: .scanAudio,
+          rhythmLabel: "Sol 免费快道",
+          projectName: "GPT-6.2 Sol Instant",
+          spanLabel: formatDuration(minutes: solSpanMin),
+          roundsLabel: "\(solJobs.count) 轮",
+          medianIntervalLabel: solMedian.map(formatMinutesLabel) ?? "—",
+          punctualityNote: solNotes.joined(separator: " · "),
+          nightRoundsLabel: "\(solNightCount) 轮",
+          outputLabel: "\(solDone) 零额完成"
+        )
+      )
+    }
+
     return BuiltComponents(
       timelineEntries: timelineEntries,
       clockMatrices: matrices,
@@ -1519,6 +1553,13 @@ public enum CadenceAuditEngine {
       cutoffDate: nil,
       groupCount: groups.count
     )
+  }
+
+  private static func isExecutedSolInstantJob(_ job: JobRecord) -> Bool {
+    if job.state == .error && job.commitPointAt == nil {
+      return false
+    }
+    return QuotaDetector.isFreeTierInstantSlug(job.actualModel ?? job.requestedModel)
   }
 
   // MARK: - Sibling Evidence Metadata Parser (`docs/handoff.md` & `evidence/README.md`)

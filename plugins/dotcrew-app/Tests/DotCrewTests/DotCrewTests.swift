@@ -1013,7 +1013,7 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths)
     let server = DotCrewMCPServer(service: service)
 
-    // 1. initialize -> DotCrew v0.2.0 with tools + resources capabilities
+    // 1. initialize -> DotCrew v0.2.1 with tools + resources capabilities
     let initLine = try XCTUnwrap(
       server.handleLine(
         #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test"}}}"#
@@ -1024,7 +1024,7 @@ final class DotCrewTests: XCTestCase {
     XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-11-25")
     let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
     XCTAssertEqual(serverInfo["name"] as? String, "dotcrew")
-    XCTAssertEqual(serverInfo["version"] as? String, "0.2.0")
+    XCTAssertEqual(serverInfo["version"] as? String, "0.2.1")
     let capabilities = try XCTUnwrap(initResult["capabilities"] as? [String: Any])
     XCTAssertNotNil(capabilities["tools"])
     XCTAssertNotNil(capabilities["resources"])
@@ -1698,7 +1698,7 @@ final class DotCrewTests: XCTestCase {
     // 3. open_dotcrew_panel with empty {} arguments returns full DotCrewDashboardPayload
     let openPanel = try callTool(104, name: "open_dotcrew_panel", arguments: [:])
     XCTAssertFalse(openPanel.isError)
-    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.0")
+    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.1")
     XCTAssertNotNil(openPanel.structured["health"] as? [String: Any])
     XCTAssertNotNil(openPanel.structured["usage"] as? [String: Any])
     let panelCadence = try XCTUnwrap(openPanel.structured["cadence"] as? [String: Any])
@@ -1794,5 +1794,246 @@ final class DotCrewTests: XCTestCase {
     let standaloneHTML = try MCPAppUI.renderStandaloneHTML(payload: payload)
     XCTAssertTrue(standaloneHTML.contains("window.__DOTCREW_STANDALONE__ = true;"))
     XCTAssertTrue(standaloneHTML.contains("window.__DOTCREW_INITIAL_DATA__ ="))
+    XCTAssertTrue(standaloneHTML.contains("id=\"sol-pill\""))
+  }
+
+  // MARK: - 11. v0.2.1: GPT-6.2 Sol (Instant) Free Fast-Lane, Opt-In Fallback & Cadence Stats
+
+  func testFreeSolInstantFastLanePassThroughAndStrictOptInFallback() throws {
+    let paths = try makeTempPaths(name: "sol-instant-fast-lane")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+
+    // Soft quota exhaustion: Astra & Terra are locked (🔒), GPT-6.2 Sol is unlocked (✓), composer visible.
+    let softExhaustedQuota = QuotaSnapshot(
+      exhausted: true,
+      bannerText: "你的使用额度已用尽，将于 12月27日 8:12 恢复。",
+      resetAtRaw: "12月27日 8:12",
+      resetAtISO: "2026-12-27T08:12:00+08:00",
+      upgradeRequired: false,
+      activeModel: "Instant",
+      models: [
+        ModelEntry(name: "GPT-6.2 Sol", slug: "gpt-6.2-sol", state: .available, isActive: true),
+        ModelEntry(name: "GPT-6.3 Astra", slug: "gpt-6.3-astra", state: .locked, isActive: false),
+        ModelEntry(name: "GPT-6.1 Terra", slug: "gpt-6.1-terra", state: .locked, isActive: false),
+      ],
+      capturedAt: 7000
+    )
+    driver.defaultQuota = softExhaustedQuota
+    driver.replyHandler = { conv, _, _ in
+      DotReplySnapshot(
+        conversation: conv ?? "sol-conv-1",
+        isGenerating: false,
+        text: "OK",
+        sender: "ChatGPT",
+        messageCount: 2,
+        actualModel: "Instant",
+        quota: softExhaustedQuota
+      )
+    }
+
+    var observedSentModels: [String?] = []
+    driver.sendHandler = { req, onCommitPoint in
+      observedSentModels.append(req.model)
+      try onCommitPoint()
+      return DotSendResult(conversation: "sol-conv-1", actualModel: "Instant")
+    }
+
+    let service = DotCrewService(store: store, driver: driver, paths: paths)
+
+    // 1. Explicit GPT-6.2 Sol passes through cleanly even when Astra/Terra quota is exhausted.
+    let solSubmit = try service.submit(
+      prompt: "Quick smoke reply",
+      mode: .chatgpt,
+      model: "gpt-6.2-sol",
+      requestID: "sol-direct-1"
+    )
+    XCTAssertEqual(solSubmit.state, .queued)
+    XCTAssertFalse(solSubmit.fallbackUsed)
+    _ = try service.scheduler.dispatchJob(id: solSubmit.jobID)
+    try service.scheduler.pollRunningJobs()
+    let solDone = try service.resultByID(jobID: solSubmit.jobID)
+    XCTAssertEqual(solDone.state, .done)
+    XCTAssertEqual(solDone.answer, "OK")
+    XCTAssertEqual(solDone.actualModel, "Instant")
+    XCTAssertFalse(solDone.fallbackUsed)
+    XCTAssertFalse(solDone.modelDowngraded, "GPT-6.2 Sol <-> Instant pill must NOT false-trigger MODEL_DOWNGRADED")
+
+    // 2. Requesting locked GPT-6.3 Astra WITHOUT allow_free_fallback MUST still fail fast (0 extra sends).
+    let sendsBeforeLocked = driver.sendCalls
+    let lockedFail = try service.submit(
+      prompt: "Needs Astra",
+      mode: .chatgpt,
+      model: "gpt-6.3-astra",
+      requestID: "astra-locked-fail-1"
+    )
+    XCTAssertEqual(lockedFail.state, .error)
+    XCTAssertEqual(lockedFail.errorCode, "model_locked")
+    XCTAssertEqual(lockedFail.clientAction, .switchModelOrWaitQuota)
+    XCTAssertEqual(lockedFail.availableModels, ["GPT-6.2 Sol"])
+    XCTAssertEqual(driver.sendCalls, sendsBeforeLocked)
+
+    // 3. Requesting locked GPT-6.3 Astra WITH explicit allow_free_fallback=true routes cleanly to GPT-6.2 Sol.
+    let fallbackSub = try service.submit(
+      prompt: "Okay to use Sol if Astra locked",
+      mode: .chatgpt,
+      model: "gpt-6.3-astra",
+      requestID: "astra-fallback-sol-1",
+      allowFreeFallback: true
+    )
+    XCTAssertEqual(fallbackSub.state, .queued)
+    XCTAssertTrue(fallbackSub.fallbackUsed)
+    _ = try service.scheduler.dispatchJob(id: fallbackSub.jobID)
+    try service.scheduler.pollRunningJobs()
+    let fallbackDone = try service.resultByID(jobID: fallbackSub.jobID)
+    XCTAssertEqual(fallbackDone.state, .done)
+    XCTAssertEqual(fallbackDone.answer, "OK")
+    XCTAssertTrue(fallbackDone.fallbackUsed)
+    XCTAssertEqual(fallbackDone.requestedModel, "gpt-6.3-astra")
+    XCTAssertEqual(fallbackDone.actualModel, "Instant")
+    XCTAssertFalse(fallbackDone.modelDowngraded, "Explicit opt-in fallback must record fallback_used without raising MODEL_DOWNGRADED")
+    XCTAssertEqual(observedSentModels.last ?? nil, "GPT-6.2 Sol")
+
+    // 4. Hard paywall (upgradeRequired == true) ALWAYS blocks even for gpt-6.2-sol and allowFreeFallback=true.
+    driver.defaultQuota = QuotaSnapshot(
+      exhausted: true,
+      bannerText: "升级订阅以继续",
+      upgradeRequired: true,
+      activeModel: nil,
+      models: [
+        ModelEntry(name: "GPT-6.2 Sol", slug: "gpt-6.2-sol", state: .available, isActive: false)
+      ],
+      capturedAt: 7100
+    )
+    let hardBlocked = try service.submit(
+      prompt: "Blocked by upgrade wall",
+      mode: .chatgpt,
+      model: "gpt-6.2-sol",
+      requestID: "hard-paywall-1",
+      allowFreeFallback: true
+    )
+    XCTAssertEqual(hardBlocked.state, .error)
+    XCTAssertEqual(hardBlocked.errorCode, "quota_exhausted")
+
+    // 5. Downgrade detector still strictly flags silent Astra -> Instant downgrade.
+    let silentDown = QuotaDetector.detectModelDowngrade(requested: "gpt-6.3-astra", actual: "Instant")
+    XCTAssertTrue(silentDown.downgraded)
+    XCTAssertEqual(silentDown.errorCode, "MODEL_DOWNGRADED")
+    let solEquiv = QuotaDetector.detectModelDowngrade(requested: "gpt-6.2-sol", actual: "Instant")
+    XCTAssertFalse(solEquiv.downgraded)
+
+    // 5b. Real Codex/Dot mode banner wording ("你的使用额度已用完，将于 12月27日 8:12 重置") parses accurately.
+    let tzCN = TimeZone(identifier: "Asia/Shanghai")!
+    let (refDate, _) = makeShanghaiDate(year: 2026, month: 12, day: 24, hour: 15, minute: 40)
+    let codexBanner = QuotaDetector.parseQuotaBanner(
+      "你的使用额度已用完，将于 12月27日 8:12 重置",
+      referenceDate: refDate,
+      timeZone: tzCN
+    )
+    XCTAssertTrue(codexBanner.exhausted)
+    XCTAssertFalse(codexBanner.upgradeRequired)
+    XCTAssertEqual(codexBanner.resetAtRaw, "12月27日 8:12")
+    XCTAssertEqual(codexBanner.resetAtISO, "2026-12-27T08:12:00+08:00")
+
+    // 6. CadenceAuditEngine tracks solInstantRounds & emits Panel C `sol_instant_lane` row.
+    let tz = TimeZone(identifier: "Asia/Shanghai")!
+    let report = CadenceAuditEngine.audit(
+      store: store,
+      reportPath: nil,
+      requestedSource: .live,
+      daysWindow: 30,
+      autoDiscoverReport: false,
+      timeZone: tz
+    )
+    XCTAssertEqual(report.solInstantRounds, 2)
+    let solRow = try XCTUnwrap(report.rhythmRows.first(where: { $0.id == "sol_instant_lane" }))
+    XCTAssertEqual(solRow.rhythmLabel, "Sol 免费快道")
+    XCTAssertEqual(solRow.projectName, "GPT-6.2 Sol Instant")
+    XCTAssertEqual(solRow.roundsLabel, "2 轮")
+    XCTAssertTrue(solRow.punctualityNote.contains("降级回落 1 轮"))
+
+    // 7. MCP submit schema exposes `allow_free_fallback` and honors it over JSON-RPC.
+    driver.defaultQuota = softExhaustedQuota
+    let server = DotCrewMCPServer(service: service)
+    let listLine = try XCTUnwrap(
+      server.handleLine(#"{"jsonrpc":"2.0","id":201,"method":"tools/list"}"#)
+    )
+    let listObj = try parseJSONObject(listLine)
+    let listRes = try XCTUnwrap(listObj["result"] as? [String: Any])
+    let tools = try XCTUnwrap(listRes["tools"] as? [[String: Any]])
+    let submitTool = try XCTUnwrap(tools.first(where: { ($0["name"] as? String) == "submit" }))
+    let submitSchema = try XCTUnwrap(submitTool["inputSchema"] as? [String: Any])
+    let submitProps = try XCTUnwrap(submitSchema["properties"] as? [String: Any])
+    XCTAssertNotNil(submitProps["allow_free_fallback"])
+
+    let mcpSubmitReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 202,
+      "method": "tools/call",
+      "params": [
+        "name": "submit",
+        "arguments": [
+          "prompt": "MCP free fallback test",
+          "mode": "chatgpt",
+          "model": "gpt-6.3-astra",
+          "allow_free_fallback": true,
+          "request_id": "mcp-sol-fallback-1",
+        ],
+      ],
+    ]
+    let mcpSubLine = try XCTUnwrap(server.handleLine(try DotJSON.format(mcpSubmitReq, pretty: false)))
+    let mcpSubObj = try parseJSONObject(mcpSubLine)
+    let mcpSubRes = try XCTUnwrap(mcpSubObj["result"] as? [String: Any])
+    let mcpSubStruct = try XCTUnwrap(mcpSubRes["structuredContent"] as? [String: Any])
+    XCTAssertEqual(mcpSubStruct["state"] as? String, "queued")
+    XCTAssertEqual(mcpSubStruct["fallback_used"] as? Bool, true)
+  }
+
+  func testRecoverablePreCommitBlockerRespectsBackoffWithoutSpinning() throws {
+    let paths = try makeTempPaths(name: "precommit-backoff-no-spin")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    var nowTS: Double = 9000.0
+    var sendAttempts = 0
+
+    driver.sendHandler = { _, _ in
+      sendAttempts += 1
+      throw DotProblem("accessibility_required", message: "Grant Accessibility")
+    }
+
+    let scheduler = DotCrewScheduler(
+      store: store,
+      driver: driver,
+      paths: paths,
+      clock: { nowTS }
+    )
+    let service = DotCrewService(
+      store: store,
+      driver: driver,
+      paths: paths,
+      scheduler: scheduler,
+      clock: { nowTS }
+    )
+
+    let job = try service.submit(prompt: "Blocked pre-commit", requestID: "backoff-1")
+    XCTAssertEqual(job.state, .queued)
+
+    // Tick 1 attempts dispatch once, hits accessibility_required, requeues with 5s backoff.
+    _ = scheduler.tick()
+    XCTAssertEqual(sendAttempts, 1)
+    XCTAssertEqual(try store.requireJob(id: job.jobID).state, .queued)
+    XCTAssertEqual(try store.requireJob(id: job.jobID).waitReason, "accessibility_required")
+
+    // Repeated rapid ticks within the 5s cooldown MUST NOT re-attempt sendPrompt (prevents CPU spin).
+    for step in 1...10 {
+      nowTS = 9000.0 + Double(step) * 0.4
+      _ = scheduler.tick()
+    }
+    XCTAssertEqual(sendAttempts, 1, "Backed-off job must not spin during cooldown window")
+
+    // Once cooldown expires (>= 5.0s), next tick retries cleanly.
+    nowTS = 9006.0
+    _ = scheduler.tick()
+    XCTAssertEqual(sendAttempts, 2)
   }
 }

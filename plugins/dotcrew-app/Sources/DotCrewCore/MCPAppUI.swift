@@ -1264,6 +1264,7 @@ button:disabled {
         <span class="status-pill" id="window-pill" hidden></span>
         <span class="status-pill" id="blocker-pill" hidden></span>
         <span class="status-pill" id="quota-pill" hidden></span>
+        <span class="status-pill" id="sol-pill" hidden></span>
       </div>
       <div class="controls-bar" role="toolbar" aria-label="数据源与外观控制">
         <div class="seg-group" role="group" aria-label="数据来源">
@@ -1339,7 +1340,7 @@ button:disabled {
 (() => {
   'use strict';
 
-  const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.0';
+  const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.1';
   const isIframe = (() => {
     try { return window.parent && window.parent !== window; } catch { return false; }
   })();
@@ -1741,12 +1742,14 @@ button:disabled {
     const windowPill = document.getElementById('window-pill');
     const blockerPill = document.getElementById('blocker-pill');
     const quotaPill = document.getElementById('quota-pill');
+    const solPill = document.getElementById('sol-pill');
 
     counts.textContent = `运行 ${running} · 排队 ${queued} · 待核 ${unconfirmed}`;
 
     windowPill.hidden = true;
     blockerPill.hidden = true;
     quotaPill.hidden = true;
+    if (solPill) solPill.hidden = true;
 
     if (!health) {
       dot.setAttribute('data-tone', 'neutral');
@@ -1800,10 +1803,19 @@ button:disabled {
 
     if (usage) {
       const exhausted = usage.exhausted === true;
+      const upgradeRequired = usage.upgrade_required === true;
+      const availableFromModels = Array.isArray(usage.models)
+        ? usage.models.filter((m) => m && m.state === 'available').map((m) => m.name).filter(Boolean)
+        : [];
       const lockedFromModels = Array.isArray(usage.models)
         ? usage.models.filter((m) => m && m.state === 'locked').map((m) => m.name).filter(Boolean)
         : [];
-      if (exhausted) {
+      if (exhausted && !upgradeRequired && availableFromModels.length > 0) {
+        const freeName = availableFromModels[0];
+        quotaPill.textContent = `高级锁 · 可用 ${freeName}`;
+        quotaPill.setAttribute('data-tone', 'warn');
+        quotaPill.hidden = false;
+      } else if (exhausted || upgradeRequired) {
         const reset = usage.reset_at_raw || '';
         quotaPill.textContent = reset ? `额度耗尽 (${reset})` : '额度耗尽';
         quotaPill.setAttribute('data-tone', 'error');
@@ -1813,6 +1825,13 @@ button:disabled {
         quotaPill.setAttribute('data-tone', 'warn');
         quotaPill.hidden = false;
       }
+    }
+
+    const cadence = getCadence();
+    if (solPill && cadence && Number(cadence.sol_instant_rounds) > 0) {
+      solPill.textContent = `Sol 免费 ${cadence.sol_instant_rounds}轮`;
+      solPill.setAttribute('data-tone', 'info');
+      solPill.hidden = false;
     }
 
     for (const btn of document.querySelectorAll('.seg-btn[data-source]')) {
