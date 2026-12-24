@@ -1055,7 +1055,7 @@ final class DotCrewTests: XCTestCase {
     )
     XCTAssertNotNil(try parseJSONObject(pingLine)["result"])
 
-    // 4. tools/list -> ALL 13 tools present with inputSchema + SEP-1865 _meta
+    // 4. tools/list -> ALL 14 tools present with inputSchema + SEP-1865 _meta
     let listLine = try XCTUnwrap(
       server.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
     )
@@ -1068,6 +1068,7 @@ final class DotCrewTests: XCTestCase {
       "health_check",
       "submit",
       "followup",
+      "chatgpt_chat",
       "generate_image",
       "status",
       "result_by_id",
@@ -2932,7 +2933,7 @@ final class DotCrewTests: XCTestCase {
       guard let name = t["name"] as? String else { return nil }
       return (name, t)
     })
-    for name in ["submit", "followup", "generate_image"] {
+    for name in ["submit", "followup", "generate_image", "chatgpt_chat"] {
       let tool = try XCTUnwrap(toolsByName[name], "Missing tool \(name)")
       let uiMeta = try XCTUnwrap((tool["_meta"] as? [String: Any])?["ui"] as? [String: Any])
       XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html", "Tool \(name) must bind inline card")
@@ -2952,7 +2953,7 @@ final class DotCrewTests: XCTestCase {
       XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/panel.html")
     }
     XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Do NOT proactively call health_check"))
-    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Only submit, followup, and generate_image bind ui://dotcrew/card.html"))
+    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Only submit, followup, generate_image, and chatgpt_chat bind ui://dotcrew/card.html"))
     let uiActionProps = try XCTUnwrap(
       (toolsByName["dotcrew_ui_action"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
     )
@@ -3681,17 +3682,17 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths)
     let server = DotCrewMCPServer(service: service)
 
-    // 1. tools/list contract: 13 total (12 model + 1 app-only); only 3 dispatch tools bind card.html
+    // 1. tools/list contract: 14 total (13 model + 1 app-only); only 4 dispatch tools bind card.html
     let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":701,"method":"tools/list"}"#))
     let tools = try XCTUnwrap(
       ((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]]
     )
-    XCTAssertEqual(tools.count, 13)
+    XCTAssertEqual(tools.count, 14)
     let byName = Dictionary(uniqueKeysWithValues: tools.compactMap { t -> (String, [String: Any])? in
       guard let n = t["name"] as? String else { return nil }
       return (n, t)
     })
-    for name in ["submit", "followup", "generate_image"] {
+    for name in ["submit", "followup", "generate_image", "chatgpt_chat"] {
       let uiMeta = try XCTUnwrap((byName[name]?["_meta"] as? [String: Any])?["ui"] as? [String: Any])
       XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html")
     }
@@ -3898,5 +3899,115 @@ final class DotCrewTests: XCTestCase {
       XCTAssertEqual(job.state, .queued)
       XCTAssertEqual(try store.listJobs(limit: 10).count, 1)
     }
+  }
+
+  // MARK: - 23. Track B: DotDevSpaceBridge, chatgpt_chat & Native Dot Isolation
+
+  func testTrackBDevSpaceBridgeChatGPTChatAndDotNativeIsolation() throws {
+    // 1. JSONC parsing (preserves https://), trailing commas, longest-root & boundary check
+    let jsonc = """
+      {
+        // comment with https://example.com
+        /* block
+           comment */
+        "url": "https://example.com/a//b",
+        "workspaces": {
+          "allowedRoots": [
+            "/Volumes/Workspace",
+            "/Volumes/Workspace/Builds",
+          ],
+        },
+      }
+      """
+    XCTAssertTrue(DotDevSpaceBridge.stripJSONC(jsonc).contains("https://example.com/a//b"))
+    let roots = DotDevSpaceBridge.parseAllowedRoots(fromJSONC: jsonc)
+    XCTAssertEqual(roots, ["/Volumes/Workspace", "/Volumes/Workspace/Builds"])
+
+    let deep = DotDevSpaceBridge.matchingRoot(for: "/Volumes/Workspace/Builds/proj", allowedRoots: roots)
+    XCTAssertEqual(deep?.root, "/Volumes/Workspace/Builds")
+    XCTAssertNil(DotDevSpaceBridge.matchingRoot(for: "/Volumes/Workspace2/proj", allowedRoots: ["/Volumes/Workspace"]))
+
+    // 2. chatgpt_chat with DevSpace-covered project vs uncovered vs native Dot
+    let paths = try makeTempPaths(name: "trackb-devspace")
+    let rootDir = paths.dataDir.appendingPathComponent("ws-root", isDirectory: true)
+    let projDir = rootDir.appendingPathComponent("demo-repo", isDirectory: true)
+    let outsideDir = paths.dataDir.appendingPathComponent("outside", isDirectory: true)
+    try FileManager.default.createDirectory(at: projDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+
+    let dsCfg = paths.dataDir.appendingPathComponent("devspace.jsonc")
+    try """
+      { "workspaces": { "allowedRoots": ["\(rootDir.path)",], }, }
+      """.write(to: dsCfg, atomically: true, encoding: .utf8)
+
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(
+      store: store,
+      driver: driver,
+      paths: paths,
+      environment: ["DEVSPACE_CONFIG_PATH": dsCfg.path]
+    )
+
+    let chatJob = try service.chatgptChat(prompt: "Inspect repo", project: projDir.path)
+    XCTAssertEqual(chatJob.mode, .chatgpt)
+    XCTAssertEqual(chatJob.requestedModel, "gpt-6.2-sol")
+    XCTAssertEqual(chatJob.routeLane, "chatgpt_devspace")
+    XCTAssertNotNil(chatJob.devspaceProject)
+    XCTAssertNotNil(chatJob.devspaceRoot)
+    let storedChat = try store.requireJob(id: chatJob.jobID)
+    XCTAssertTrue(storedChat.request.prompt.contains("open_workspace"))
+    XCTAssertTrue(storedChat.request.prompt.contains("DOTCREW_SUBAGENT=1"))
+
+    // Outside DevSpace -> fail-fast devspace_project_not_allowed
+    XCTAssertThrowsError(
+      try service.chatgptChat(prompt: "Outside", project: outsideDir.path)
+    ) { err in
+      XCTAssertEqual((err as? DotProblem)?.code, "devspace_project_not_allowed")
+    }
+
+    // Native mode=.dot with project stays 100% native (NO DevSpace injection)
+    let dotJob = try service.submit(prompt: "Dot native read", mode: .dot, project: projDir.path)
+    XCTAssertNil(dotJob.routeLane)
+    XCTAssertNil(dotJob.devspaceProject)
+    let storedDot = try store.requireJob(id: dotJob.jobID)
+    XCTAssertFalse(storedDot.request.prompt.contains("open_workspace"))
+
+    // Explicit useDevSpace: true on mode=.dot -> invalid_devspace_mode
+    XCTAssertThrowsError(
+      try service.submit(prompt: "Bad", mode: .dot, project: projDir.path, useDevSpace: true)
+    ) { err in
+      XCTAssertEqual((err as? DotProblem)?.code, "invalid_devspace_mode")
+    }
+
+    // DOTCREW_SUBAGENT=1 blocks chatgpt_chat
+    let guarded = DotCrewService(
+      store: store,
+      driver: driver,
+      paths: paths,
+      environment: ["DEVSPACE_CONFIG_PATH": dsCfg.path, "DOTCREW_SUBAGENT": "1"]
+    )
+    XCTAssertThrowsError(try guarded.chatgptChat(prompt: "Recurse")) { err in
+      XCTAssertEqual((err as? DotProblem)?.code, "recursion_blocked")
+    }
+
+    // healthCheck exposes read-only devspace metadata
+    let health = try service.healthCheck()
+    XCTAssertEqual(health.devspace?.enabled, true)
+    XCTAssertEqual(health.devspace?.allowedRootsCount, 1)
+
+    // MCP tools/list exposes chatgpt_chat (card-bound) and submit.use_devspace
+    let server = DotCrewMCPServer(service: service)
+    let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":801,"method":"tools/list"}"#))
+    let tools = try XCTUnwrap(((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+    let byName = Dictionary(uniqueKeysWithValues: tools.compactMap { t -> (String, [String: Any])? in
+      guard let n = t["name"] as? String else { return nil }
+      return (n, t)
+    })
+    let subProps = try XCTUnwrap((byName["submit"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+    XCTAssertNotNil(subProps["use_devspace"])
+    let cardHTML = MCPAppUI.renderInlineCardHTML()
+    XCTAssertTrue(cardHTML.contains("ChatGPT · DevSpace"))
+    XCTAssertFalse(cardHTML.localizedCaseInsensitiveContains("linear-gradient"))
   }
 }

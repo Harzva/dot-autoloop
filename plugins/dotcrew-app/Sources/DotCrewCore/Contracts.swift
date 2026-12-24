@@ -517,6 +517,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
   public let expectImage: Bool?
   public let aspectRatio: String?
   public let outputDir: String?
+  public let useDevSpace: Bool?
+  public let devspaceRoot: String?
 
   public init(
     prompt: String,
@@ -532,7 +534,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
     attachments: [String]? = nil,
     expectImage: Bool? = nil,
     aspectRatio: String? = nil,
-    outputDir: String? = nil
+    outputDir: String? = nil,
+    useDevSpace: Bool? = nil,
+    devspaceRoot: String? = nil
   ) {
     self.prompt = prompt
     self.mode = mode
@@ -548,6 +552,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.expectImage = expectImage
     self.aspectRatio = aspectRatio
     self.outputDir = outputDir
+    self.useDevSpace = useDevSpace
+    self.devspaceRoot = devspaceRoot
   }
 
   public init(from decoder: Decoder) throws {
@@ -568,6 +574,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.expectImage = try container.decodeIfPresent(Bool.self, forKey: .expectImage)
     self.aspectRatio = try container.decodeIfPresent(String.self, forKey: .aspectRatio)
     self.outputDir = try container.decodeIfPresent(String.self, forKey: .outputDir)
+    self.useDevSpace = try container.decodeIfPresent(Bool.self, forKey: .useDevSpace)
+    self.devspaceRoot = try container.decodeIfPresent(String.self, forKey: .devspaceRoot)
   }
 
   public var attachmentCount: Int {
@@ -593,7 +601,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
       attachments: attachments,
       expectImage: expectImage,
       aspectRatio: aspectRatio,
-      outputDir: outputDir
+      outputDir: outputDir,
+      useDevSpace: useDevSpace,
+      devspaceRoot: devspaceRoot
     )
   }
 
@@ -619,6 +629,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
     case expectImage = "expect_image"
     case aspectRatio = "aspect_ratio"
     case outputDir = "output_dir"
+    case useDevSpace = "use_devspace"
+    case devspaceRoot = "devspace_root"
   }
 }
 

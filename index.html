@@ -168,7 +168,7 @@ nav a:hover{background:var(--hover)}
 <tr>
 <td data-label="模式">Subagent 模式</td>
 <td data-label="驱动方向">AGY / Codex / Claude → DotCrew.app → ChatGPT.app</td>
-<td data-label="核心能力与协同机制">原生 Swift AX + stdio MCP 反向调用本机 ChatGPT.app：对话内嵌冷灰暗/亮活卡片 <code>ui://dotcrew/card.html</code>（支持 <code>Studio</code> / <code>Kimi</code> / <code>紧凑胶囊</code> / <code>极客终端</code> 4 套皮肤、进度环/三步条与 1.2s 轮询）<strong>仅绑定</strong> <code>submit</code> / <code>followup</code> / <code>generate_image</code>（其余 7 个只读/查询/取消工具返回纯 JSON，不主动调 <code>health_check</code>）；与统一冷灰总控台共用 Bot Studio 深浅色系，支持 <code>generate_image</code> 生图（默认 <code>chatgpt</code> 模式、<code>result_by_id(image_mode)</code> 预览/原图返回）、透明 iframe 嵌入、短 ID 一键复制与零抖动原位反馈；最多 5 个本地 PNG/JPEG/WebP/GIF/PDF 附件（≤25 MB、禁符号链接与敏感文件、不静默退回纯文本）；免费 GPT-6.2 Sol Instant 快道（<code>--sol</code>）、0-Token <code>watch</code>、<code>unconfirmed</code> 绝不重发与草稿保护。</td>
+<td data-label="核心能力与协同机制">原生 Swift AX + stdio MCP 反向调用本机 ChatGPT.app：对话内嵌冷灰暗/亮活卡片 <code>ui://dotcrew/card.html</code>（支持 <code>Studio</code> / <code>Kimi</code> / <code>紧凑胶囊</code> / <code>极客终端</code> 4 套皮肤、进度环/三步条与 1.2s 轮询）<strong>仅绑定</strong> <code>submit</code> / <code>followup</code> / <code>generate_image</code> / <code>chatgpt_chat</code>（其余 7 个只读/查询/取消工具返回纯 JSON，不主动调 <code>health_check</code>）；<code>chatgpt_chat</code> 默认走免费 <code>gpt-6.2-sol</code> 快道并可选 DevSpace 工作区透传（<code>mode=dot</code> 保持原生本地直读）；与统一冷灰总控台共用 Bot Studio 深浅色系，支持 <code>generate_image</code> 生图（默认 <code>chatgpt</code> 模式、<code>result_by_id(image_mode)</code> 预览/原图返回）、最多 5 个本地附件、0-Token <code>watch</code>、<code>unconfirmed</code> 绝不重发与草稿保护。</td>
 </tr>
 </tbody>
 </table>

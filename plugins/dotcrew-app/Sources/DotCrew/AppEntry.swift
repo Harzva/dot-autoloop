@@ -1068,9 +1068,13 @@ private func printHelp() {
       card-preview --out <PATH> [--state done|running] [--json]
                                        Export deterministic standalone HTML preview of inline Subagent card (`ui://dotcrew/card.html`)
       submit [--mode dot|chatgpt] [--model MODEL] [--sol] [--allow-free-fallback]
-             [--project DIR] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
+             [--project DIR] [--devspace] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
              [--attach PATH ...] [--prompt TEXT]
-                                       Enqueue a prompt (`--sol` targets free GPT-6.2 Sol Instant; `--attach`/`--attachment` repeatable, max 5 PNG/JPG/WebP/GIF/PDF)
+                                       Enqueue a prompt (`--sol` targets free GPT-6.2 Sol Instant; `--devspace` enables ChatGPT DevSpace pass-through; Dot reads local paths natively)
+      chatgpt-chat | chatgpt_chat [--model MODEL] [--project DIR] [--devspace|--no-devspace]
+             [--allow-free-fallback] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
+             [--attach PATH ...] [--prompt TEXT]
+                                       Fast ChatGPT Instant lane (default `gpt-6.2-sol`; auto-enables DevSpace when `--project` is covered)
       followup <job_id> [--timeout SEC] [--request-id ID] [--attach PATH ...] [--prompt TEXT]
                                        Continue a completed ('done') job in the same conversation (supports repeatable `--attach`/`--attachment`)
       generate-image | image [--mode chatgpt|dot] [--model MODEL] [--sol] [--aspect-ratio W:H]
@@ -2075,6 +2079,7 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     var model: String?
     var allowFreeFallback = false
     var project: String?
+    var useDevSpace: Bool? = nil
     var timeoutSec: Int?
     var requestID: String?
     var windowHint: String?
@@ -2100,6 +2105,10 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
         model = "gpt-6.2-sol"
       case "--allow-free-fallback":
         allowFreeFallback = true
+      case "--devspace":
+        useDevSpace = true
+      case "--no-devspace":
+        useDevSpace = false
       case "--project": project = try nextFlagValue(rest, index: &i, flag: a)
       case "--timeout", "--timeout-sec":
         guard let v = Int(try nextFlagValue(rest, index: &i, flag: a)) else {
@@ -2130,7 +2139,71 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
       windowTitleHint: windowHint,
       pidHint: pidHint,
       allowFreeFallback: allowFreeFallback,
-      attachments: attachments.isEmpty ? nil : attachments
+      attachments: attachments.isEmpty ? nil : attachments,
+      useDevSpace: useDevSpace
+    )
+    try printJSON(res, pretty: pretty)
+    return 0
+
+  case "chatgpt-chat", "chatgpt_chat":
+    var promptArg: String?
+    var model: String? = "gpt-6.2-sol"
+    var allowFreeFallback = false
+    var project: String?
+    var useDevSpace: Bool? = nil
+    var timeoutSec: Int?
+    var requestID: String?
+    var windowHint: String?
+    var pidHint: Int32?
+    var attachments: [String] = []
+    var pretty = true
+    var i = 0
+    while i < rest.count {
+      let a = rest[i]
+      switch a {
+      case "--prompt": promptArg = try nextFlagValue(rest, index: &i, flag: a)
+      case "--attach", "--attachment":
+        attachments.append(try nextFlagValue(rest, index: &i, flag: a))
+      case "--model": model = try nextFlagValue(rest, index: &i, flag: a)
+      case "--sol", "--instant":
+        model = "gpt-6.2-sol"
+      case "--allow-free-fallback":
+        allowFreeFallback = true
+      case "--devspace":
+        useDevSpace = true
+      case "--no-devspace":
+        useDevSpace = false
+      case "--project": project = try nextFlagValue(rest, index: &i, flag: a)
+      case "--timeout", "--timeout-sec":
+        guard let v = Int(try nextFlagValue(rest, index: &i, flag: a)) else {
+          throw CLIUsageError("Invalid --timeout value")
+        }
+        timeoutSec = v
+      case "--request-id": requestID = try nextFlagValue(rest, index: &i, flag: a)
+      case "--window": windowHint = try nextFlagValue(rest, index: &i, flag: a)
+      case "--pid":
+        guard let v = Int32(try nextFlagValue(rest, index: &i, flag: a)) else {
+          throw CLIUsageError("Invalid --pid value")
+        }
+        pidHint = v
+      case "--json", "--compact": pretty = false
+      default:
+        throw CLIUsageError("Unknown option for chatgpt-chat: \(a)")
+      }
+      i += 1
+    }
+    let promptText = readPromptFromArgOrStdin(promptArg)
+    let res = try service.chatgptChat(
+      prompt: promptText,
+      model: model,
+      project: project,
+      useDevSpace: useDevSpace,
+      attachments: attachments.isEmpty ? nil : attachments,
+      allowFreeFallback: allowFreeFallback,
+      timeoutSec: timeoutSec,
+      requestID: requestID,
+      windowTitleHint: windowHint,
+      pidHint: pidHint
     )
     try printJSON(res, pretty: pretty)
     return 0

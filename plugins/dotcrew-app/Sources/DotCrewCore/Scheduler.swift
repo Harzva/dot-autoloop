@@ -120,6 +120,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
   public let images: [DotGeneratedImage]?
   public let imageError: String?
   public let expectImage: Bool?
+  public let devspaceProject: String?
+  public let devspaceRoot: String?
+  public let routeLane: String?
   public let clientAction: ClientAction
   public let watchCommand: String?
   public let nextStep: String
@@ -161,6 +164,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     images: [DotGeneratedImage]? = nil,
     imageError: String? = nil,
     expectImage: Bool? = nil,
+    devspaceProject: String? = nil,
+    devspaceRoot: String? = nil,
+    routeLane: String? = nil,
     clientAction: ClientAction,
     watchCommand: String? = nil,
     nextStep: String
@@ -201,6 +207,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.images = (images?.isEmpty == false) ? images : nil
     self.imageError = imageError
     self.expectImage = expectImage
+    self.devspaceProject = devspaceProject
+    self.devspaceRoot = devspaceRoot
+    self.routeLane = routeLane
     self.clientAction = clientAction
     self.watchCommand = watchCommand
     self.nextStep = nextStep
@@ -249,6 +258,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.images = (decodedImages?.isEmpty == false) ? decodedImages : nil
     self.imageError = try container.decodeIfPresent(String.self, forKey: .imageError)
     self.expectImage = try container.decodeIfPresent(Bool.self, forKey: .expectImage)
+    self.devspaceProject = try container.decodeIfPresent(String.self, forKey: .devspaceProject)
+    self.devspaceRoot = try container.decodeIfPresent(String.self, forKey: .devspaceRoot)
+    self.routeLane = try container.decodeIfPresent(String.self, forKey: .routeLane)
     self.clientAction = try container.decode(ClientAction.self, forKey: .clientAction)
     self.watchCommand = try container.decodeIfPresent(String.self, forKey: .watchCommand)
     self.nextStep = try container.decode(String.self, forKey: .nextStep)
@@ -291,6 +303,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     case images
     case imageError = "image_error"
     case expectImage = "expect_image"
+    case devspaceProject = "devspace_project"
+    case devspaceRoot = "devspace_root"
+    case routeLane = "route_lane"
     case clientAction = "client_action"
     case watchCommand = "watch_command"
     case nextStep = "next_step"
@@ -321,6 +336,7 @@ public struct DotHealthResponse: Codable, Equatable, Sendable {
   public let blockerReason: String?
   public let clientAction: ClientAction
   public let watchCommand: String?
+  public let devspace: DotDevSpaceSnapshot?
 
   public init(
     ok: Bool,
@@ -343,7 +359,8 @@ public struct DotHealthResponse: Codable, Equatable, Sendable {
     blockerCode: String?,
     blockerReason: String?,
     clientAction: ClientAction,
-    watchCommand: String?
+    watchCommand: String?,
+    devspace: DotDevSpaceSnapshot? = nil
   ) {
     self.ok = ok
     self.version = version
@@ -366,6 +383,7 @@ public struct DotHealthResponse: Codable, Equatable, Sendable {
     self.blockerReason = blockerReason
     self.clientAction = clientAction
     self.watchCommand = watchCommand
+    self.devspace = devspace
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -390,6 +408,7 @@ public struct DotHealthResponse: Codable, Equatable, Sendable {
     case blockerReason = "blocker_reason"
     case clientAction = "client_action"
     case watchCommand = "watch_command"
+    case devspace
   }
 }
 
@@ -1928,7 +1947,8 @@ public final class DotCrewService {
       blockerCode: probe.blockerCode,
       blockerReason: probe.blockerReason,
       clientAction: action,
-      watchCommand: watchCmd
+      watchCommand: watchCmd,
+      devspace: DotDevSpaceBridge.load(environment: environment)
     )
   }
 
@@ -1944,7 +1964,8 @@ public final class DotCrewService {
     windowTitleHint: String? = nil,
     pidHint: Int32? = nil,
     allowFreeFallback: Bool = false,
-    attachments: [String]? = nil
+    attachments: [String]? = nil,
+    useDevSpace: Bool? = nil
   ) throws -> DotJobResponse {
     try Self.assertNotRecursiveDispatch(environment: environment)
     let cleanedPrompt = try validatePrompt(prompt)
@@ -1960,11 +1981,56 @@ public final class DotCrewService {
       )
     }
     let resolvedModel = Self.nonEmptyTrimmed(model) ?? Self.nonEmptyTrimmed(settings.defaultModel)
-    let resolvedProject = Self.nonEmptyTrimmed(project)
+    var resolvedProject = Self.nonEmptyTrimmed(project)
+    var finalPrompt = cleanedPrompt
+    var resolvedUseDevSpace: Bool? = nil
+    var resolvedDevSpaceRoot: String? = nil
+
+    // IRON RULE: Dot natively reads local paths directly; NEVER inject DevSpace in mode == .dot.
+    if mode == .dot {
+      if useDevSpace == true {
+        throw DotProblem(
+          "invalid_devspace_mode",
+          message: "DevSpace pass-through applies only to mode='chatgpt'. Dot natively reads local paths directly."
+        )
+      }
+    } else if useDevSpace == true {
+      guard let rawProject = resolvedProject else {
+        throw DotProblem(
+          "devspace_project_required",
+          message: "use_devspace=true requires a non-empty project path."
+        )
+      }
+      let snap = DotDevSpaceBridge.load(environment: environment)
+      guard let matched = DotDevSpaceBridge.matchingRoot(
+        for: rawProject,
+        allowedRoots: snap.allowedRoots
+      ) else {
+        throw DotProblem(
+          "devspace_project_not_allowed",
+          message:
+            "Project '\(rawProject)' is outside DevSpace allowedRoots. Use mode='dot' for native local path access or add the directory to DevSpace allowedRoots."
+        )
+      }
+      finalPrompt = DotDevSpaceBridge.chatGPTDevSpacePrompt(
+        userPrompt: cleanedPrompt,
+        project: matched.project,
+        matchedRoot: matched.root
+      )
+      try dotRequire(
+        finalPrompt.count <= 24_000,
+        "invalid_prompt",
+        message: "Prompt plus DevSpace preamble exceeds 24000 characters."
+      )
+      resolvedProject = matched.project
+      resolvedUseDevSpace = true
+      resolvedDevSpaceRoot = matched.root
+    }
+
     let resolvedWindowHint = Self.nonEmptyTrimmed(windowTitleHint)
 
     let request = JobRequest(
-      prompt: cleanedPrompt,
+      prompt: finalPrompt,
       mode: mode,
       model: resolvedModel,
       conversation: nil,
@@ -1974,7 +2040,9 @@ public final class DotCrewService {
       windowTitleHint: resolvedWindowHint,
       pidHint: pidHint,
       allowFreeFallback: allowFreeFallback,
-      attachments: normalizedAttachments
+      attachments: normalizedAttachments,
+      useDevSpace: resolvedUseDevSpace,
+      devspaceRoot: resolvedDevSpaceRoot
     )
 
     // 1. Idempotency + Commit-Point Iron Rule check BEFORE quota or enqueue.
@@ -2065,6 +2133,39 @@ public final class DotCrewService {
       deduplicated: deduped,
       resendBlocked: resendBlocked,
       fallbackOverride: fallbackHint
+    )
+  }
+
+  // MARK: - 2b. chatgptChat (Instant fast-lane + optional DevSpace pass-through)
+
+  public func chatgptChat(
+    prompt: String,
+    model: String? = "gpt-6.2-sol",
+    project: String? = nil,
+    useDevSpace: Bool? = nil,
+    attachments: [String]? = nil,
+    allowFreeFallback: Bool = false,
+    timeoutSec: Int? = nil,
+    requestID: String? = nil,
+    windowTitleHint: String? = nil,
+    pidHint: Int32? = nil
+  ) throws -> DotJobResponse {
+    try Self.assertNotRecursiveDispatch(environment: environment)
+    let trimmedProject = Self.nonEmptyTrimmed(project)
+    let effectiveUseDevSpace = useDevSpace ?? (trimmedProject != nil)
+    let resolvedModel = Self.nonEmptyTrimmed(model) ?? "gpt-6.2-sol"
+    return try submit(
+      prompt: prompt,
+      mode: .chatgpt,
+      model: resolvedModel,
+      project: trimmedProject,
+      timeoutSec: timeoutSec,
+      requestID: requestID,
+      windowTitleHint: windowTitleHint,
+      pidHint: pidHint,
+      allowFreeFallback: allowFreeFallback,
+      attachments: attachments,
+      useDevSpace: effectiveUseDevSpace
     )
   }
 
@@ -3512,6 +3613,12 @@ public final class DotCrewService {
       images: includeImages ? job.generatedImages : nil,
       imageError: includeImages ? job.imageError : nil,
       expectImage: job.request.expectImage,
+      devspaceProject: (job.request.mode == .chatgpt && job.request.useDevSpace == true)
+        ? job.request.project : nil,
+      devspaceRoot: (job.request.mode == .chatgpt && job.request.useDevSpace == true)
+        ? job.request.devspaceRoot : nil,
+      routeLane: (job.request.mode == .chatgpt && job.request.useDevSpace == true)
+        ? "chatgpt_devspace" : nil,
       clientAction: action,
       watchCommand: watchCmd,
       nextStep: nextStep

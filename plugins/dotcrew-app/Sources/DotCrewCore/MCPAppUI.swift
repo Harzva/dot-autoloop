@@ -5763,6 +5763,14 @@ button:disabled {
     return `已同步 ${hh}:${mm}`;
   }
 
+  function extractBasename(p) {
+    const raw = String(p || '').trim();
+    if (!raw) return '';
+    const trimmed = raw.replace(/[\\/]+$/, '');
+    const parts = trimmed.split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : raw;
+  }
+
   function extractAttachmentsInfo(job) {
     if (!job || typeof job !== 'object') return null;
     const rawList = Array.isArray(job.attachment_filenames) && job.attachment_filenames.length
@@ -6556,10 +6564,12 @@ button:disabled {
 
   // --- Helpers for Mode/Model & Pinned Profile Badges ---
   function formatModeModelBadge(job) {
-    const modeLabel = job.mode === 'chatgpt' ? 'ChatGPT' : 'Dot';
+    const isDevSpace = job.route_lane === 'chatgpt_devspace' || Boolean(job.devspace_project);
+    const modeLabel = isDevSpace ? 'ChatGPT · DevSpace' : (job.mode === 'chatgpt' ? 'ChatGPT' : 'Dot');
     const rawModel = job.actual_model || job.requested_model || '';
     const lower = rawModel.toLowerCase();
     if (lower.includes('sol') || lower.includes('instant')) {
+      if (isDevSpace) return `${modeLabel} · Sol Instant`;
       return job.mode === 'chatgpt' ? 'Sol Instant' : `${modeLabel} · Sol Instant`;
     }
     if (rawModel) return `${modeLabel} · ${rawModel}`;
@@ -6854,7 +6864,16 @@ button:disabled {
         onclick: (ev) => copyRawText(ev.currentTarget, fullId)
       }));
     }
-    if (job.project) {
+    if (job.devspace_project) {
+      const dsPath = String(job.devspace_project);
+      const dsBase = extractBasename(dsPath) || dsPath;
+      metaNodes.push(el('span', {
+        class: 'meta-item',
+        id: 'card-meta-devspace',
+        title: `DevSpace 工作区：${dsPath}`,
+        text: `工作区：${dsBase}`
+      }));
+    } else if (job.project) {
       metaNodes.push(el('span', { class: 'meta-item', text: `项目：${job.project}` }));
     }
     if (bubbles > 0) {
