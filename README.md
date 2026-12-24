@@ -1,6 +1,8 @@
-# Dot AutoLoop
+# DotCrew
 
-让 Dot 读取你授权的本机项目，按验收结果接着做。选好反馈节奏，在同一个任务里看进度、恢复中断或定时复查。
+围绕 Dot 搭建的本机智能体协作班底——以 **Dot AutoLoop** 作为持续执行引擎，让 Dot 读取你授权的本机项目，既能当**总指挥**调度本机工具与其他智能体，也能自带模型直接下场当**执行者**，按真实回执持续推进、跨账号交接与独立复核。
+
+> 品牌升级为 **DotCrew**，GitHub 仓库与 Pages 地址保持 `Harzva/dot-autoloop` 不变，原有链接全部兼容。
 
 **[浏览 12 个场景](https://harzva.github.io/dot-autoloop/scenes.html) · [打开交互图谱](https://harzva.github.io/dot-autoloop/story.html) · [在线写指令](https://harzva.github.io/dot-autoloop/) · [下载离线 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)**
 
@@ -20,6 +22,46 @@
 ```
 
 > **使用边界**：只想挑场景或生成指令，直接打开在线[场景库](https://harzva.github.io/dot-autoloop/scenes.html)或[指令页](https://harzva.github.io/dot-autoloop/)即可，无需安装；本机演示仅需 Python 3.9+ 标准库；定时排程仅在你明确指定时间、时区、频率和截止条件后，由 Dot 确认开启。
+
+## DotCrew 架构与双角色分工
+
+**AutoLoop** 是持续执行引擎，**DotCrew** 统领围绕 Dot 的整套实战班底：
+
+```text
+DotCrew
+├── AutoLoop       持续执行引擎
+├── Agents         本地智能体调度
+│   ├── Dot 自身    自带任务执行模型（如实测可用的 GPT-6.2-Astra）
+│   ├── CodeBuddy  批量任务
+│   ├── Codex      编程开发
+│   └── 其他智能体适配
+├── Plugins        插件生态
+│   └── Spider     小蜘蛛知识地图（公开轻量版见 plugins/spider/）
+├── Scenarios      12 个可复用场景库
+├── Handoff        跨账号交接
+├── Observatory    可视化观测
+└── Evidence       真实运行记录
+```
+
+在 DotCrew 中，**Dot 既是总指挥，也可以直接当执行者**：它不仅能调用本机 Codex、CodeBuddy 与 Python 工具，自身可用的任务执行模型也能直接下场干活与复核——即使本机 Codex 账号已提示「用量已用尽」，Dot 依然可以顶上执行者位置继续推进 AutoLoop。
+
+```text
+                  你
+                  │
+            Dot · 总指挥
+                  │
+             AutoLoop
+         拆解任务 / 持续推进 / 验收
+                  │
+  ┌───────────────┼───────────────┬───────────────┐
+  │               │               │               │
+Dot 自身执行    CodeBuddy        Codex         本地工具
+(如 GPT-6.2-Astra) 批量任务        编程开发       Python / 插件
+  │               │               │               │
+  └───────────────┴───────────────┴───────────────┘
+                  │
+           Dot 汇总、复查、交付
+```
 
 ## 先挑一件小事交给 Dot
 
@@ -72,7 +114,9 @@ PaperFigure 的聊天记录提到 GPT-6.3 Astra 与 GPT-6.2-Astra。音频库另
 
 ![PaperFigure AutoLoop 实机对话：核验 GPT-6.3-Astra 派单回执、不偷偷换模型，安全停在 F003030 的 2/3 断点并提供续跑选项](docs/screens/dot-model-check.jpg)
 
-2. **在本机 Codex 额度耗尽的情况下，实测调通 `GPT-6.2-Astra` 接力执行与独立复核**：实测当前 Dot 版本中 `GPT-6.2-Astra` 任务派单成功，完成了 PaperFigure 验收文件的独立复核（`10/10` 连线匹配、工程验收通过、文件哈希一致），随后由 `Astra 6.2` 接着处理下一个未验收样本，Dot 负责盯住 AutoLoop 断点、资源门禁和真实验收。（实际可用型号、调用路径与额度上限以账号及当前版本实时回执为准，截图本身不构成官方无限量承诺。）
+2. **在本机 Codex 提示「用量已用尽」的情况下，Dot 自身调通 `GPT-6.2-Astra` 顶上执行与复核**：本机 Codex 账号额度耗尽后，Dot 端并未停摆，实测调通 `GPT-6.2-Astra` 完成 PaperFigure 验收文件的独立复核（`10/10` 连线匹配、工程验收通过、文件哈希一致），随后由 `Astra 6.2` 接着处理下一个未验收样本，Dot 负责盯住 AutoLoop 断点、资源门禁和真实验收。（实际可用型号、调用路径与额度上限以账号及当前版本实时回执为准，截图本身不构成官方无限量承诺。）
+
+![本机 Codex 桌面端侧栏提示「用量已用尽」，但 Dot 端依然可以继续调度与执行](docs/screens/codex-quota-exhausted.png)
 
 ![PaperFigure AutoLoop 实机对话：GPT-6.2-Astra 实际调用成功并完成独立复核，后续样本交由 Astra 6.2 执行、Dot 负责 AutoLoop 调度与验收](docs/screens/dot-astra-62.png)
 

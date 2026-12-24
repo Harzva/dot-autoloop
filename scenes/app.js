@@ -144,7 +144,7 @@ function route(){
   else scrollYHome=window.scrollY;
   current=choices.find(s=>s.id===location.hash.slice(1));
   $("#detail").hidden=!current;$("#home").hidden=!!current;
-  document.title=(current?current.title+" · ":"")+"Dot AutoLoop 场景库";
+  document.title=(current?current.title+" · ":"")+"DotCrew · AutoLoop 场景库";
   if(!current){
     if(last){window.scrollTo(0,scrollYHome);$("#home h1").focus({preventScroll:true})}
     return;
