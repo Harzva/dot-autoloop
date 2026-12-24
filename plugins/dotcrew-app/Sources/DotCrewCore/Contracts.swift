@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Build & Target Constants
 
 public enum DotCrewInfo {
-  public static let version = "0.2.3"
+  public static let version = "0.2.4"
   public static let bundleID = "io.github.harzva.dotcrew"
   public static let appName = "DotCrew"
   public static let cliName = "dotcrew"
@@ -513,6 +513,7 @@ public struct JobRequest: Codable, Equatable, Sendable {
   public let windowTitleHint: String?
   public let pidHint: Int32?
   public let allowFreeFallback: Bool
+  public let attachments: [String]?
 
   public init(
     prompt: String,
@@ -524,7 +525,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
     timeoutSec: Int = 600,
     windowTitleHint: String? = nil,
     pidHint: Int32? = nil,
-    allowFreeFallback: Bool = false
+    allowFreeFallback: Bool = false,
+    attachments: [String]? = nil
   ) {
     self.prompt = prompt
     self.mode = mode
@@ -536,6 +538,7 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.windowTitleHint = windowTitleHint
     self.pidHint = pidHint
     self.allowFreeFallback = allowFreeFallback
+    self.attachments = (attachments?.isEmpty == true) ? nil : attachments
   }
 
   public init(from decoder: Decoder) throws {
@@ -551,6 +554,16 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.pidHint = try container.decodeIfPresent(Int32.self, forKey: .pidHint)
     self.allowFreeFallback =
       try container.decodeIfPresent(Bool.self, forKey: .allowFreeFallback) ?? false
+    let decodedAttachments = try container.decodeIfPresent([String].self, forKey: .attachments)
+    self.attachments = (decodedAttachments?.isEmpty == true) ? nil : decodedAttachments
+  }
+
+  public var attachmentCount: Int {
+    attachments?.count ?? 0
+  }
+
+  public var attachmentFilenames: [String] {
+    (attachments ?? []).map { URL(fileURLWithPath: $0).lastPathComponent }
   }
 
   public func withResolvedModel(_ newModel: String?) -> JobRequest {
@@ -564,7 +577,8 @@ public struct JobRequest: Codable, Equatable, Sendable {
       timeoutSec: timeoutSec,
       windowTitleHint: windowTitleHint,
       pidHint: pidHint,
-      allowFreeFallback: allowFreeFallback
+      allowFreeFallback: allowFreeFallback,
+      attachments: attachments
     )
   }
 
@@ -586,6 +600,318 @@ public struct JobRequest: Codable, Equatable, Sendable {
     case windowTitleHint = "window_title_hint"
     case pidHint = "pid_hint"
     case allowFreeFallback = "allow_free_fallback"
+    case attachments
+  }
+}
+
+public typealias DotRequest = JobRequest
+
+// MARK: - Attachment Validation Contract
+
+public struct DotValidatedAttachment: Codable, Equatable, Hashable, Sendable {
+  public let path: String
+  public let filename: String
+  public let ext: String
+  public let mimeType: String
+  public let sizeBytes: Int64
+  public let isImage: Bool
+
+  public init(
+    path: String,
+    filename: String,
+    ext: String,
+    mimeType: String,
+    sizeBytes: Int64,
+    isImage: Bool
+  ) {
+    self.path = path
+    self.filename = filename
+    self.ext = ext
+    self.mimeType = mimeType
+    self.sizeBytes = sizeBytes
+    self.isImage = isImage
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case path
+    case filename
+    case ext
+    case mimeType = "mime_type"
+    case sizeBytes = "size_bytes"
+    case isImage = "is_image"
+  }
+}
+
+public enum DotAttachmentValidator {
+  public static let errorCode = "invalid_attachment"
+  public static let maxAttachments = 5
+  public static let maxFileSizeBytes: Int64 = 25 * 1024 * 1024
+  public static let allowedExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "pdf"]
+  public static let mimeTypesByExtension: [String: String] = [
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "pdf": "application/pdf",
+  ]
+
+  private static let macOSSystemRootSymlinks: [String: String] = [
+    "/var": "private/var",
+    "/tmp": "private/tmp",
+    "/etc": "private/etc",
+  ]
+
+  private static let sensitivePathSubstrings: [String] = [
+    "/.ssh/",
+    "library/keychains",
+    "/.gnupg/",
+    "/.aws/",
+    "/.config/gcloud",
+  ]
+
+  private static let sensitivePathComponents: Set<String> = [
+    ".env",
+    ".ssh",
+    ".netrc",
+    ".gnupg",
+    "keychains",
+    "credentials",
+    "keychain",
+  ]
+
+  private static let sensitiveFilenameSubstrings: [String] = [
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "credentials",
+    "keychain",
+    "cookie",
+    "cookies",
+    ".netrc",
+    ".pem",
+    ".p12",
+    ".pfx",
+    ".key",
+    "secret",
+    "token",
+    ".sqlite",
+    ".db",
+  ]
+
+  /// Validates local attachment paths against count, path safety, symlink, file-type,
+  /// size, readability, sensitivity, and extension rules; deduplicates canonical paths
+  /// while preserving order.
+  public static func validate(_ rawPaths: [String]?) throws -> [DotValidatedAttachment] {
+    guard let rawPaths, !rawPaths.isEmpty else {
+      return []
+    }
+    if rawPaths.count > maxAttachments {
+      throw DotProblem(
+        errorCode,
+        message: "Too many attachments (\(rawPaths.count)); maximum allowed is \(maxAttachments).",
+        details: ["max_attachments": String(maxAttachments), "count": String(rawPaths.count)]
+      )
+    }
+
+    var results: [DotValidatedAttachment] = []
+    var seenCanonicalPaths: Set<String> = []
+
+    for raw in rawPaths {
+      let validated = try validateSingle(raw)
+      if seenCanonicalPaths.insert(validated.path).inserted {
+        results.append(validated)
+      }
+    }
+    return results
+  }
+
+  /// Convenience helper returning `nil` when no attachments are provided, or deduplicated
+  /// canonical absolute paths otherwise.
+  public static func normalizePaths(_ rawPaths: [String]?) throws -> [String]? {
+    let entries = try validate(rawPaths)
+    return entries.isEmpty ? nil : entries.map(\.path)
+  }
+
+  private static func validateSingle(_ raw: String) throws -> DotValidatedAttachment {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+      throw DotProblem(errorCode, message: "Attachment path must not be empty.")
+    }
+    guard !trimmed.contains("\0") else {
+      throw DotProblem(errorCode, message: "Attachment path contains an invalid NUL byte.")
+    }
+    guard trimmed.hasPrefix("/") || trimmed == "~" || trimmed.hasPrefix("~/") else {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment path must be absolute or start with '~/': \(trimmed)"
+      )
+    }
+
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    guard expanded.hasPrefix("/") else {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment path failed to resolve to an absolute path: \(trimmed)"
+      )
+    }
+
+    let standardizedURL = URL(fileURLWithPath: expanded).standardizedFileURL
+    let standardizedPath = standardizedURL.path
+
+    // Check sensitivity before filesystem probing so secret paths are never stat'd.
+    if let matched = firstSensitiveMatch(in: expanded)
+      ?? firstSensitiveMatch(in: standardizedPath)
+    {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment path rejected by sensitivity filter ('\(matched)'): \(standardizedURL.lastPathComponent)",
+        details: ["matched_rule": matched]
+      )
+    }
+
+    // Reject symlinks on every path component and on the target itself via lstat,
+    // allowing only macOS root-level system links (/var, /tmp, /etc -> private/*).
+    try rejectSymlinks(in: standardizedPath)
+
+    var st = stat()
+    guard lstat(standardizedPath, &st) == 0 else {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment file does not exist or cannot be inspected: \(standardizedURL.lastPathComponent)"
+      )
+    }
+
+    let fileType = st.st_mode & S_IFMT
+    if fileType == S_IFLNK {
+      throw DotProblem(
+        errorCode,
+        message: "Symlink attachments are not allowed: \(standardizedURL.lastPathComponent)"
+      )
+    }
+    if fileType == S_IFDIR {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment path is a directory, not a regular file: \(standardizedURL.lastPathComponent)"
+      )
+    }
+    guard fileType == S_IFREG else {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment must be a regular file: \(standardizedURL.lastPathComponent)"
+      )
+    }
+
+    let sizeBytes = Int64(st.st_size)
+    if sizeBytes <= 0 {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment file is empty (0 bytes): \(standardizedURL.lastPathComponent)"
+      )
+    }
+    if sizeBytes > maxFileSizeBytes {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment exceeds maximum size of 25 MB (\(sizeBytes) bytes): \(standardizedURL.lastPathComponent)",
+        details: ["size_bytes": String(sizeBytes), "max_bytes": String(maxFileSizeBytes)]
+      )
+    }
+
+    guard access(standardizedPath, R_OK) == 0 else {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment file is not readable: \(standardizedURL.lastPathComponent)"
+      )
+    }
+
+    let ext = standardizedURL.pathExtension.lowercased()
+    guard allowedExtensions.contains(ext), let mimeType = mimeTypesByExtension[ext] else {
+      throw DotProblem(
+        errorCode,
+        message: "Unsupported attachment extension '.\(ext)'; allowed: png, jpg, jpeg, webp, gif, pdf.",
+        details: ["ext": ext]
+      )
+    }
+
+    // Canonicalize macOS system prefixes (e.g. /tmp -> /private/tmp) for reliable dedup.
+    let canonicalPath = standardizedURL.resolvingSymlinksInPath().standardizedFileURL.path
+    if let matched = firstSensitiveMatch(in: canonicalPath) {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment path rejected by sensitivity filter ('\(matched)'): \(standardizedURL.lastPathComponent)",
+        details: ["matched_rule": matched]
+      )
+    }
+
+    let filename = URL(fileURLWithPath: canonicalPath).lastPathComponent
+    return DotValidatedAttachment(
+      path: canonicalPath,
+      filename: filename,
+      ext: ext,
+      mimeType: mimeType,
+      sizeBytes: sizeBytes,
+      isImage: ext != "pdf"
+    )
+  }
+
+  private static func firstSensitiveMatch(in path: String) -> String? {
+    let lowerPath = path.lowercased()
+    for sub in sensitivePathSubstrings {
+      if lowerPath.contains(sub) {
+        return sub
+      }
+    }
+
+    let components = lowerPath.split(separator: "/").map(String.init)
+    for comp in components {
+      if sensitivePathComponents.contains(comp) {
+        return comp
+      }
+    }
+
+    let filename = (path as NSString).lastPathComponent.lowercased()
+    for sub in sensitiveFilenameSubstrings {
+      if filename.contains(sub) {
+        return sub
+      }
+    }
+    return nil
+  }
+
+  private static func rejectSymlinks(in absolutePath: String) throws {
+    let components = (absolutePath as NSString).pathComponents
+    var current = ""
+    for comp in components {
+      if comp == "/" {
+        current = "/"
+        continue
+      }
+      current = current == "/" ? "/\(comp)" : "\(current)/\(comp)"
+      var st = stat()
+      if lstat(current, &st) != 0 {
+        // Missing target or inaccessible parent is handled by the caller's lstat check.
+        return
+      }
+      if (st.st_mode & S_IFMT) == S_IFLNK {
+        if let expectedTarget = macOSSystemRootSymlinks[current],
+          readSymlinkTarget(current) == expectedTarget
+        {
+          continue
+        }
+        throw DotProblem(
+          errorCode,
+          message: "Symlinks are not allowed in attachment paths: \((current as NSString).lastPathComponent)"
+        )
+      }
+    }
+  }
+
+  private static func readSymlinkTarget(_ path: String) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let len = readlink(path, &buffer, buffer.count - 1)
+    guard len > 0 else { return nil }
+    buffer[len] = 0
+    return String(cString: buffer)
   }
 }
 
@@ -610,6 +936,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
   public let errorMessage: String?
   public let waitReason: String?
   public let commitPointAt: Double?
+  public let targetProfile: String?
+  public let targetAlias: String?
 
   public init(
     id: String,
@@ -631,7 +959,9 @@ public struct JobRecord: Codable, Equatable, Sendable {
     errorCode: String? = nil,
     errorMessage: String? = nil,
     waitReason: String? = nil,
-    commitPointAt: Double? = nil
+    commitPointAt: Double? = nil,
+    targetProfile: String? = nil,
+    targetAlias: String? = nil
   ) {
     self.id = id
     self.created = created
@@ -653,6 +983,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
     self.errorMessage = errorMessage
     self.waitReason = waitReason
     self.commitPointAt = commitPointAt
+    self.targetProfile = targetProfile
+    self.targetAlias = targetAlias
   }
 
   public init(from decoder: Decoder) throws {
@@ -677,6 +1009,16 @@ public struct JobRecord: Codable, Equatable, Sendable {
     self.errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
     self.waitReason = try c.decodeIfPresent(String.self, forKey: .waitReason)
     self.commitPointAt = try c.decodeIfPresent(Double.self, forKey: .commitPointAt)
+    self.targetProfile = try c.decodeIfPresent(String.self, forKey: .targetProfile)
+    self.targetAlias = try c.decodeIfPresent(String.self, forKey: .targetAlias)
+  }
+
+  public var attachmentCount: Int {
+    request.attachmentCount
+  }
+
+  public var attachmentFilenames: [String] {
+    request.attachmentFilenames
   }
 
   public var clientAction: ClientAction {
@@ -709,6 +1051,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
     case errorMessage = "error_message"
     case waitReason = "wait_reason"
     case commitPointAt = "commit_point_at"
+    case targetProfile = "target_profile"
+    case targetAlias = "target_alias"
   }
 }
 
@@ -724,6 +1068,9 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
   public var retentionMaxJobs: Int
   public var reportPath: String?
   public var planPaths: [String]
+  public var targetProfile: String?
+  public var targetProfileAlias: String?
+  public var targetUserDataDir: String?
 
   public init(
     defaultMode: DotMode = .dot,
@@ -734,7 +1081,10 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     retentionDays: Int = 30,
     retentionMaxJobs: Int = 1000,
     reportPath: String? = nil,
-    planPaths: [String] = []
+    planPaths: [String] = [],
+    targetProfile: String? = nil,
+    targetProfileAlias: String? = nil,
+    targetUserDataDir: String? = nil
   ) {
     self.defaultMode = defaultMode
     self.defaultModel = defaultModel
@@ -745,6 +1095,9 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     self.retentionMaxJobs = retentionMaxJobs
     self.reportPath = reportPath
     self.planPaths = planPaths
+    self.targetProfile = targetProfile
+    self.targetProfileAlias = targetProfileAlias
+    self.targetUserDataDir = targetUserDataDir
   }
 
   public static let `default` = DotCrewSettings()
@@ -760,6 +1113,9 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     self.retentionMaxJobs = try container.decodeIfPresent(Int.self, forKey: .retentionMaxJobs) ?? 1000
     self.reportPath = try container.decodeIfPresent(String.self, forKey: .reportPath)
     self.planPaths = try container.decodeIfPresent([String].self, forKey: .planPaths) ?? []
+    self.targetProfile = try container.decodeIfPresent(String.self, forKey: .targetProfile)
+    self.targetProfileAlias = try container.decodeIfPresent(String.self, forKey: .targetProfileAlias)
+    self.targetUserDataDir = try container.decodeIfPresent(String.self, forKey: .targetUserDataDir)
   }
 
   public static func load(from url: URL = DotCrewPaths.settingsJSON) -> DotCrewSettings {
@@ -796,6 +1152,9 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     case retentionMaxJobs = "retention_max_jobs"
     case reportPath = "report_path"
     case planPaths = "plan_paths"
+    case targetProfile = "target_profile"
+    case targetProfileAlias = "target_profile_alias"
+    case targetUserDataDir = "target_user_data_dir"
   }
 }
 
@@ -1500,10 +1859,46 @@ public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
 
 // MARK: - AX Driver Protocol & Snapshots
 
+public struct DotTargetInstance: Codable, Equatable, Sendable {
+  public let pid: Int32
+  public let profileId: String
+  public let userDataDir: String?
+  public let windowTitle: String?
+  public let minimized: Bool
+  public let isPinned: Bool
+
+  public init(
+    pid: Int32,
+    profileId: String,
+    userDataDir: String? = nil,
+    windowTitle: String? = nil,
+    minimized: Bool = false,
+    isPinned: Bool = false
+  ) {
+    self.pid = pid
+    self.profileId = profileId
+    self.userDataDir = userDataDir
+    self.windowTitle = windowTitle
+    self.minimized = minimized
+    self.isPinned = isPinned
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case pid
+    case profileId = "profile_id"
+    case userDataDir = "user_data_dir"
+    case windowTitle = "window_title"
+    case minimized
+    case isPinned = "is_pinned"
+  }
+}
+
 public struct DotProbeSnapshot: Codable, Equatable, Sendable {
   public let appRunning: Bool
   public let accessibilityTrusted: Bool
   public let pid: Int32?
+  public let profileId: String?
+  public let profileAlias: String?
   public let windowTitle: String?
   public let webAreaReached: Bool
   public let webAreaURL: String?
@@ -1526,6 +1921,8 @@ public struct DotProbeSnapshot: Codable, Equatable, Sendable {
     appRunning: Bool,
     accessibilityTrusted: Bool,
     pid: Int32? = nil,
+    profileId: String? = nil,
+    profileAlias: String? = nil,
     windowTitle: String? = nil,
     webAreaReached: Bool = false,
     webAreaURL: String? = nil,
@@ -1547,6 +1944,8 @@ public struct DotProbeSnapshot: Codable, Equatable, Sendable {
     self.appRunning = appRunning
     self.accessibilityTrusted = accessibilityTrusted
     self.pid = pid
+    self.profileId = profileId
+    self.profileAlias = profileAlias
     self.windowTitle = windowTitle
     self.webAreaReached = webAreaReached
     self.webAreaURL = webAreaURL
@@ -1570,6 +1969,8 @@ public struct DotProbeSnapshot: Codable, Equatable, Sendable {
     case appRunning = "app_running"
     case accessibilityTrusted = "accessibility_trusted"
     case pid
+    case profileId = "profile_id"
+    case profileAlias = "profile_alias"
     case windowTitle = "window_title"
     case webAreaReached = "web_area_reached"
     case webAreaURL = "web_area_url"
@@ -1623,6 +2024,8 @@ public struct DotSendResult: Codable, Equatable, Sendable {
 public struct DotReplySnapshot: Codable, Equatable, Sendable {
   public let conversation: String?
   public let isGenerating: Bool
+  public let typingIndicatorActive: Bool
+  public let bubbleCount: Int
   public let text: String?
   public let sender: String?
   public let messageCount: Int
@@ -1642,10 +2045,14 @@ public struct DotReplySnapshot: Codable, Equatable, Sendable {
     quota: QuotaSnapshot? = nil,
     errorBanner: String? = nil,
     fingerprint: String? = nil,
-    capturedAt: Double = Date().timeIntervalSince1970
+    capturedAt: Double = Date().timeIntervalSince1970,
+    typingIndicatorActive: Bool = false,
+    bubbleCount: Int = 0
   ) {
     self.conversation = conversation
     self.isGenerating = isGenerating
+    self.typingIndicatorActive = typingIndicatorActive
+    self.bubbleCount = bubbleCount
     self.text = text
     self.sender = sender
     self.messageCount = messageCount
@@ -1654,13 +2061,36 @@ public struct DotReplySnapshot: Codable, Equatable, Sendable {
     self.errorBanner = errorBanner
     self.fingerprint =
       fingerprint
-      ?? "\(isGenerating ? "1" : "0"):\(messageCount):\(text?.count ?? 0):\(text?.hashValue ?? 0)"
+      ?? "\(isGenerating ? "1" : "0"):\(typingIndicatorActive ? "1" : "0"):\(bubbleCount):\(messageCount):\(text?.count ?? 0):\(text?.hashValue ?? 0)"
     self.capturedAt = capturedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.conversation = try container.decodeIfPresent(String.self, forKey: .conversation)
+    self.isGenerating = try container.decodeIfPresent(Bool.self, forKey: .isGenerating) ?? false
+    self.typingIndicatorActive =
+      try container.decodeIfPresent(Bool.self, forKey: .typingIndicatorActive) ?? false
+    self.bubbleCount = try container.decodeIfPresent(Int.self, forKey: .bubbleCount) ?? 0
+    self.text = try container.decodeIfPresent(String.self, forKey: .text)
+    self.sender = try container.decodeIfPresent(String.self, forKey: .sender)
+    self.messageCount = try container.decodeIfPresent(Int.self, forKey: .messageCount) ?? 0
+    self.actualModel = try container.decodeIfPresent(String.self, forKey: .actualModel)
+    self.quota = try container.decodeIfPresent(QuotaSnapshot.self, forKey: .quota)
+    self.errorBanner = try container.decodeIfPresent(String.self, forKey: .errorBanner)
+    self.fingerprint =
+      try container.decodeIfPresent(String.self, forKey: .fingerprint)
+      ?? "\(isGenerating ? "1" : "0"):\(typingIndicatorActive ? "1" : "0"):\(bubbleCount):\(messageCount):\(text?.count ?? 0):\(text?.hashValue ?? 0)"
+    self.capturedAt =
+      try container.decodeIfPresent(Double.self, forKey: .capturedAt)
+      ?? Date().timeIntervalSince1970
   }
 
   private enum CodingKeys: String, CodingKey {
     case conversation
     case isGenerating = "is_generating"
+    case typingIndicatorActive = "typing_indicator_active"
+    case bubbleCount = "bubble_count"
     case text
     case sender
     case messageCount = "message_count"
@@ -1675,6 +2105,8 @@ public struct DotReplySnapshot: Codable, Equatable, Sendable {
 public struct DotRecoveryResult: Codable, Equatable, Sendable {
   public let found: Bool
   public let isGenerating: Bool
+  public let typingIndicatorActive: Bool
+  public let bubbleCount: Int
   public let conversation: String?
   public let answer: String?
   public let partialAnswer: String?
@@ -1690,10 +2122,14 @@ public struct DotRecoveryResult: Codable, Equatable, Sendable {
     partialAnswer: String? = nil,
     actualModel: String? = nil,
     quota: QuotaSnapshot? = nil,
-    reason: String? = nil
+    reason: String? = nil,
+    typingIndicatorActive: Bool = false,
+    bubbleCount: Int = 0
   ) {
     self.found = found
     self.isGenerating = isGenerating
+    self.typingIndicatorActive = typingIndicatorActive
+    self.bubbleCount = bubbleCount
     self.conversation = conversation
     self.answer = answer
     self.partialAnswer = partialAnswer
@@ -1702,9 +2138,26 @@ public struct DotRecoveryResult: Codable, Equatable, Sendable {
     self.reason = reason
   }
 
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.found = try container.decode(Bool.self, forKey: .found)
+    self.isGenerating = try container.decodeIfPresent(Bool.self, forKey: .isGenerating) ?? false
+    self.typingIndicatorActive =
+      try container.decodeIfPresent(Bool.self, forKey: .typingIndicatorActive) ?? false
+    self.bubbleCount = try container.decodeIfPresent(Int.self, forKey: .bubbleCount) ?? 0
+    self.conversation = try container.decodeIfPresent(String.self, forKey: .conversation)
+    self.answer = try container.decodeIfPresent(String.self, forKey: .answer)
+    self.partialAnswer = try container.decodeIfPresent(String.self, forKey: .partialAnswer)
+    self.actualModel = try container.decodeIfPresent(String.self, forKey: .actualModel)
+    self.quota = try container.decodeIfPresent(QuotaSnapshot.self, forKey: .quota)
+    self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
+  }
+
   private enum CodingKeys: String, CodingKey {
     case found
     case isGenerating = "is_generating"
+    case typingIndicatorActive = "typing_indicator_active"
+    case bubbleCount = "bubble_count"
     case conversation
     case answer
     case partialAnswer = "partial_answer"

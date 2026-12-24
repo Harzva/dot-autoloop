@@ -5,8 +5,9 @@ import Foundation
 /// Lightweight, zero-dependency loopback-only (`127.0.0.1`) HTTP Web Console server for DotCrew.
 ///
 /// Serves the live dual-mode editorial UI (`AutoLoop` & `Subagent`) at `http://127.0.0.1:<port>/`
-/// along with JSON APIs (`/api/health`, `/api/dashboard`, `/api/action`) backed by `DotCrewService`
-/// and the shared SQLite WAL queue. Enforces strict loopback Host/Origin checks to prevent CSRF.
+/// and the compact inline Subagent live card at `http://127.0.0.1:<port>/card`
+/// along with JSON APIs (`/api/health`, `/api/dashboard`, `/api/job`, `/api/action`) backed by
+/// `DotCrewService` and the shared SQLite WAL queue. Enforces strict loopback Host/Origin checks.
 public final class DotCrewWebServer: @unchecked Sendable {
   public let service: DotCrewService
   public let requestedPort: UInt16
@@ -397,7 +398,7 @@ public final class DotCrewWebServer: @unchecked Sendable {
       return jsonError(status: 403, code: "forbidden_host", message: "Loopback Host required.")
     }
 
-    if req.method == "HEAD" && (req.path == "/" || req.path == "/index.html") {
+    if req.method == "HEAD" && (req.path == "/" || req.path == "/index.html" || req.path == "/card") {
       return HTTPResponse(
         statusCode: 200,
         reason: "OK",
@@ -405,6 +406,42 @@ public final class DotCrewWebServer: @unchecked Sendable {
         body: Data(),
         extraHeaders: htmlSecurityHeaders()
       )
+    }
+
+    if req.method == "GET" && req.path == "/card" {
+      let requestedJobID =
+        (req.query["job_id"] ?? req.query["id"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+      do {
+        let initialJSON: String
+        if let jobID = requestedJobID, !jobID.isEmpty {
+          let jobResp = try service.resultByID(jobID: jobID, waitSeconds: 0)
+          initialJSON = try DotJSON.encodeString(jobResp, pretty: false)
+        } else if let latest = try service.store.listJobs(limit: 1, state: nil).first {
+          let jobResp = try service.resultByID(jobID: latest.id, waitSeconds: 0)
+          initialJSON = try DotJSON.encodeString(jobResp, pretty: false)
+        } else {
+          let healthResp = try service.healthCheck()
+          initialJSON = try DotJSON.encodeString(healthResp, pretty: false)
+        }
+        let html = MCPAppUI.renderInlineCardHTML(
+          version: DotCrewInfo.version,
+          initialPayloadJSON: initialJSON,
+          webAPI: true
+        )
+        return HTTPResponse(
+          statusCode: 200,
+          reason: "OK",
+          contentType: "text/html; charset=utf-8",
+          body: Data(html.utf8),
+          extraHeaders: htmlSecurityHeaders()
+        )
+      } catch let err as DotProblem where err.code == "job_not_found" {
+        return jsonError(status: 404, code: err.code, message: err.message)
+      } catch let err as DotProblem {
+        return jsonError(status: 400, code: err.code, message: err.message)
+      } catch {
+        return jsonError(status: 500, code: "render_failed", message: error.localizedDescription)
+      }
     }
 
     if req.method == "GET" && (req.path == "/" || req.path == "/index.html") {
@@ -476,6 +513,39 @@ public final class DotCrewWebServer: @unchecked Sendable {
         )
       } catch {
         return jsonError(status: 500, code: "dashboard_failed", message: error.localizedDescription)
+      }
+    }
+
+    if req.method == "GET" && req.path == "/api/job" {
+      guard let jobID = (req.query["job_id"] ?? req.query["id"])?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !jobID.isEmpty
+      else {
+        return jsonError(
+          status: 400,
+          code: "missing_job_id",
+          message: "GET /api/job requires a non-empty job_id query parameter."
+        )
+      }
+      let includeAnswerRaw = (req.query["include_answer"] ?? "true")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+      let includeAnswer = !(includeAnswerRaw == "false" || includeAnswerRaw == "0")
+      do {
+        let res = try service.handleUIAction(
+          action: "job_status",
+          params: [
+            "job_id": jobID,
+            "include_answer": includeAnswer,
+          ]
+        )
+        return jsonObject(status: 200, res)
+      } catch let err as DotProblem where err.code == "job_not_found" {
+        return jsonError(status: 404, code: err.code, message: err.message)
+      } catch let err as DotProblem {
+        return jsonError(status: 400, code: err.code, message: err.message)
+      } catch {
+        return jsonError(status: 500, code: "job_status_failed", message: error.localizedDescription)
       }
     }
 

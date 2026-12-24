@@ -24,6 +24,36 @@ final class DotCrewMenuState: ObservableObject {
   @Published var accessibilityTrusted: Bool = AXIsProcessTrusted()
   @Published var paused: Bool = false
   @Published var pollIntervalSec: Double = DotCrewMenuState.loadPollInterval()
+  @Published var pinnedProfile: String?
+  @Published var pinnedAlias: String?
+  @Published var pinnedFromEnv: Bool = false
+
+  var pinnedDisplayLabel: String? {
+    let alias = pinnedAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let profile = pinnedProfile?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let alias, !alias.isEmpty, let profile, !profile.isEmpty, alias != profile {
+      return "\(alias) (\(profile))"
+    }
+    if let alias, !alias.isEmpty { return alias }
+    if let profile, !profile.isEmpty { return profile }
+    return nil
+  }
+
+  func reloadPinnedProfile(settingsURL: URL) {
+    let env = ProcessInfo.processInfo.environment
+    let envProfile = env["DOTCREW_TARGET_PROFILE"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let envAlias = env["DOTCREW_TARGET_ALIAS"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let saved = DotCrewSettings.load(from: settingsURL)
+    if let ep = envProfile, !ep.isEmpty {
+      pinnedProfile = ep
+      pinnedAlias = (envAlias?.isEmpty == false) ? envAlias : saved.targetProfileAlias
+      pinnedFromEnv = true
+    } else {
+      pinnedProfile = saved.targetProfile
+      pinnedAlias = saved.targetProfileAlias
+      pinnedFromEnv = false
+    }
+  }
 
   static func loadPollInterval() -> Double {
     let v = UserDefaults.standard.double(forKey: DotCrewPreferencesKeys.autoPollIntervalSec)
@@ -597,6 +627,7 @@ private struct DotCrewSettingsView: View {
   let onOpenObservatory: () -> Void
   let onOpenWebConsole: () -> Void
   let onWakeChatGPT: (@escaping (Bool, String) -> Void) -> Void
+  let onUnpinProfile: () -> Void
 
   @State private var selectedTab: DotCrewSettingsTab = .runtime
   @State private var reportPath: String
@@ -629,7 +660,8 @@ private struct DotCrewSettingsView: View {
     onOpenAccessibility: @escaping () -> Void,
     onOpenObservatory: @escaping () -> Void,
     onOpenWebConsole: @escaping () -> Void,
-    onWakeChatGPT: @escaping (@escaping (Bool, String) -> Void) -> Void
+    onWakeChatGPT: @escaping (@escaping (Bool, String) -> Void) -> Void,
+    onUnpinProfile: @escaping () -> Void
   ) {
     self.state = state
     self.paths = paths
@@ -639,6 +671,7 @@ private struct DotCrewSettingsView: View {
     self.onOpenObservatory = onOpenObservatory
     self.onOpenWebConsole = onOpenWebConsole
     self.onWakeChatGPT = onWakeChatGPT
+    self.onUnpinProfile = onUnpinProfile
     let current = DotCrewSettings.load(from: paths.settingsJSON)
     let launchStatus = DotCrewLaunchAgent.status()
     _reportPath = State(initialValue: current.reportPath ?? "")
@@ -775,6 +808,45 @@ private struct DotCrewSettingsView: View {
             .buttonStyle(.bordered)
             .disabled(isWakingChatGPT)
 
+            Spacer()
+          }
+        }
+        .padding(8)
+      }
+
+      GroupBox("目标实例锁定（多开 Profile）") {
+        HStack(spacing: 10) {
+          if let pinnedLabel = state.pinnedDisplayLabel {
+            Circle()
+              .fill(slateIndigo)
+              .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+              Text("已锁定：\(pinnedLabel)")
+                .font(.subheadline.weight(.medium))
+              Text(
+                state.pinnedFromEnv
+                  ? "当前由环境变量 DOTCREW_TARGET_PROFILE 指定"
+                  : "所有派单与探针将精准路由至该 ChatGPT.app 实例"
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !state.pinnedFromEnv {
+              Button("解除锁定") {
+                unpinTargetProfile()
+              }
+              .buttonStyle(.bordered)
+              .tint(terracotta)
+            }
+          } else {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("未锁定特定实例（自动匹配）")
+                .font(.subheadline.weight(.medium))
+              Text("多开 ChatGPT.app 时可用 `dotcrew instances` 与 `dotcrew pin <profile>` 锁定目标实例。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
             Spacer()
           }
         }
@@ -1023,6 +1095,23 @@ private struct DotCrewSettingsView: View {
     }
   }
 
+  private func unpinTargetProfile() {
+    do {
+      var updated = DotCrewSettings.load(from: paths.settingsJSON)
+      updated.targetProfile = nil
+      updated.targetProfileAlias = nil
+      updated.targetUserDataDir = nil
+      try updated.save(to: paths.settingsJSON)
+      state.reloadPinnedProfile(settingsURL: paths.settingsJSON)
+      onUnpinProfile()
+      noticeIsError = false
+      noticeText = "已解除目标实例锁定，恢复自动匹配 ChatGPT.app。"
+    } catch {
+      noticeIsError = true
+      noticeText = "解除锁定失败：\(error.localizedDescription)"
+    }
+  }
+
   private func chooseReportFile() {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.json]
@@ -1125,6 +1214,12 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   )
   private let countsItem = NSMenuItem(title: "运行中 0 · 排队 0 · 待确认 0", action: nil, keyEquivalent: "")
   private let quotaItem = NSMenuItem(title: "额度 · 检查中", action: nil, keyEquivalent: "")
+  private let pinnedProfileItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+  private let unpinProfileItem = NSMenuItem(
+    title: "解除锁定",
+    action: #selector(unpinProfileFromMenu),
+    keyEquivalent: ""
+  )
   private let accessibilityItem = NSMenuItem(
     title: "请求辅助功能授权…",
     action: #selector(openAccessibilitySettings),
@@ -1207,6 +1302,10 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     headlineItem.isEnabled = false
     countsItem.isEnabled = false
     quotaItem.isEnabled = false
+    pinnedProfileItem.isEnabled = false
+    pinnedProfileItem.isHidden = true
+    unpinProfileItem.target = self
+    unpinProfileItem.isHidden = true
 
     accessibilityItem.target = self
     accessibilityItem.isHidden = AXIsProcessTrusted()
@@ -1223,6 +1322,8 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(headlineItem)
     menu.addItem(countsItem)
     menu.addItem(quotaItem)
+    menu.addItem(pinnedProfileItem)
+    menu.addItem(unpinProfileItem)
     menu.addItem(accessibilityItem)
     menu.addItem(.separator())
     menu.addItem(autoLoopItem)
@@ -1437,6 +1538,17 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
       quotaItem.title = "额度 · 尚未读取"
     }
 
+    state.reloadPinnedProfile(settingsURL: service.paths.settingsJSON)
+    if let pinnedLabel = state.pinnedDisplayLabel {
+      let envSuffix = state.pinnedFromEnv ? "（环境变量）" : ""
+      pinnedProfileItem.title = "目标实例 · 已锁定 \(pinnedLabel)\(envSuffix)"
+      pinnedProfileItem.isHidden = false
+      unpinProfileItem.isHidden = state.pinnedFromEnv
+    } else {
+      pinnedProfileItem.isHidden = true
+      unpinProfileItem.isHidden = true
+    }
+
     accessibilityItem.isHidden = trusted
     let blockerLower = health?.blockerCode?.lowercased() ?? ""
     let showWakeItem =
@@ -1596,7 +1708,25 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     wakeChatGPTAsync()
   }
 
+  @objc private func unpinProfileFromMenu() {
+    do {
+      var updated = DotCrewSettings.load(from: service.paths.settingsJSON)
+      updated.targetProfile = nil
+      updated.targetProfileAlias = nil
+      updated.targetUserDataDir = nil
+      try updated.save(to: service.paths.settingsJSON)
+      state.reloadPinnedProfile(settingsURL: service.paths.settingsJSON)
+      DotQueueNotify.postQueueChanged()
+      updateStatusUI()
+      refreshHealthAsync()
+    } catch {
+      let alert = NSAlert(error: error)
+      alert.runModal()
+    }
+  }
+
   @objc private func openSettings() {
+    state.reloadPinnedProfile(settingsURL: service.paths.settingsJSON)
     NSRunningApplication.current.activate()
     NSApp.activate()
     if let existing = settingsWindow, existing.isVisible {
@@ -1634,6 +1764,11 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
         },
         onWakeChatGPT: { [weak self] done in
           self?.wakeChatGPTAsync(completion: done)
+        },
+        onUnpinProfile: { [weak self] in
+          DotQueueNotify.postQueueChanged()
+          self?.updateStatusUI()
+          self?.refreshHealthAsync()
         }
       )
     )

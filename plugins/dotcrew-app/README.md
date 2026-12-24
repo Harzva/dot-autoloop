@@ -3,7 +3,7 @@
 > **⚠️ 平台限制：本应用仅支持 macOS 14.0+（Universal 2：Apple Silicon / Intel）与官方 macOS `ChatGPT.app`（`com.openai.codex`）。**
 > DotCrew 主体的网页指令页、12 个场景库、AutoLoop 规划引擎与 Python 演示工具依然跨平台、零依赖，不受此限制影响。
 
-[返回 DotCrew 首页](../../README.md) · [Agent Skill 规范](SKILL.md) · [真机实测报告 (`v0.2.1`)](docs/LIVE-TEST-REPORT-v0.2.1.md) · [SwiftPM 清单](Package.swift) · [当前版本 (`0.2.3`)](VERSION) · [GitHub Releases 下载预编译版](https://github.com/Harzva/dot-autoloop/releases)
+[返回 DotCrew 首页](../../README.md) · [Agent Skill 规范](SKILL.md) · [实测报告 (`v0.2.4`)](docs/LIVE-TEST-REPORT-v0.2.4.md) · [历史实测 (`v0.2.1`)](docs/LIVE-TEST-REPORT-v0.2.1.md) · [SwiftPM 清单](Package.swift) · [当前版本 (`0.2.4`)](VERSION) · [GitHub Releases 下载预编译版](https://github.com/Harzva/dot-autoloop/releases)
 
 ---
 
@@ -30,22 +30,26 @@
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### `v0.2.3` 丝滑升级（Silky Smooth）
-- **派单自动唤醒 + 零闪烁 `AXValue` 优先直写**：只读 `probe` / `health_check` 保持零点击不扰民；实际派单（`submit` / `followup`）遇 `ChatGPT.app` 未启动、隐藏或最小化时自动后台唤醒/展开并在完成后还原原前台窗口焦点，文本写入优先尝试无闪烁后台 `AXValue` 直写，仅在未生效时回退瞬时粘贴并立即还焦；
-- **平静待机界面、零术语与一键交互**：空闲或目标窗口最小化时显示平静的「待机 · 有任务自动唤醒」（不再展示底层 `AXWebArea` 报错或英文警告），提供一键「立即唤醒（`wake_chatgpt`）」、一键「辅助功能授权（`request_accessibility`）」、两步确认「一键清理历史（`clear_history`）」，以及去重后的原生单顶栏与四分页原生设置面板；
-- **内置 LaunchAgent 后台常驻（`http://127.0.0.1:3858`）**：支持 `dotcrew autostart on|off|status` 与设置页一键开关，开机后台常驻本机回环 Web 控制台；
-- **双模式焦点切换与延续能力**：保留左上角 ChatGPT 风格模式下拉切换器（`AutoLoop · 持续总控` ↔ `Subagent · 子智能体`，后台双引擎始终同步在线）、免费 `GPT-6.2 Sol (Instant)` 快道（`--sol` / `allow_free_fallback`）与 GUI Companion 共存启动能力，历史真机实测记录见 [LIVE-TEST-REPORT-v0.2.1.md](docs/LIVE-TEST-REPORT-v0.2.1.md)。
+### `v0.2.4` 核心升级（Dot 多气泡真闭环 · 对话内嵌活卡片 · 多实例锁定）
+- **Dot 异步多气泡真闭环等待**：实时检测 WebArea 内的输入指示（`正在输入` / `is typing` / `typing…` / `正在思考` / `thinking…` → `typing_indicator_active`），合并同一用户轮次下的连续助手气泡（`\n\n` 分隔并去重，回报 `bubble_count`），并在 `DotCrewScheduler` 中引入静默窗口（默认 `10s`）与短回执宽限期（默认 `28s`，如「收到，我先核对一下…」）持续更新 `partial_answer`；若最终汇报仍晚到，只读 `recover_answer` 可原子补全已 `done` 任务的正文（绝不重发）。同步修复 Dot 任务卡片误污染 `active_model` 与 ChatGPT 代码块 `//` 注释换行丢失问题；
+- **双 SEP-1865 MCP App 架构（`ui://dotcrew/card.html` + `ui://dotcrew/panel.html`）**：
+  - **`ui://dotcrew/card.html`**（`scrollable: false`、`prefersBorder: false`）：紧凑实时对话活卡片，**仅挂载于派单工具** `submit` 与 `followup`；运行期每 `2.5s` 自动调用 `dotcrew_ui_action(action: "job_status", job_id)` 轮询进度、流式展示多气泡正文与锁定别名、支持一键复制/展开、只读复核、两步取消与跳转总控台；只读/查询/取消工具（`health_check` / `usage_limits` / `list_jobs` / `status` / `result_by_id` / `recover_answer` / `cancel_job`）仅返回纯净结构化 JSON，**不弹出内嵌卡片**；本地 Web 控制台同步新增 `GET /card?job_id=...` 与 `GET /api/job?job_id=...`；
+  - **`ui://dotcrew/panel.html`**：`aux_pane` & `global` 双模观测台（`open_dotcrew_panel` / `cadence_audit`），Subagent 概览新增已锁定 Profile 徽章；Codex CLI / Claude Code 等非 UI 宿主继续优雅返回完整结构化 JSON；
+- **通用多实例 Profile 锁定（Multi-Instance Pinning）**：支持多隔离 `ChatGPT.app` 实例并存场景，通过 `dotcrew instances`、`dotcrew pin <profile_or_pid> --alias <name> [--user-data-dir PATH]`、`dotcrew unpin` 与环境变量 `DOTCREW_TARGET_PROFILE` 跨重启精准路由目标实例，菜单栏与设置页实时显示锁定状态并支持一键解除锁定；
+- **单任务账号血缘记录（Per-Job Account Provenance）**：每条新任务在入队与派发时将当时的 `target_profile` / `target_alias` 持久化写入 `queue.sqlite`，多账号任务保留在同一个统一队列面板内，通过克制的来源标签与可选账号筛选器清晰区分（历史旧记录保持未标注，绝不拿当前全局锁定账号回填伪造）；
+- **延续 `v0.2.3` 丝滑底座**：保留派单后台自动唤醒 + 零闪烁 `AXValue` 优先直写、平静待机零术语 UI、一键唤醒/授权/清理历史、内置 LaunchAgent 常驻（`dotcrew autostart on|off|status`）与免费 `GPT-6.2 Sol (Instant)` 快道，验收报告见 [v0.2.4](docs/LIVE-TEST-REPORT-v0.2.4.md) 与 [v0.2.1](docs/LIVE-TEST-REPORT-v0.2.1.md)。
 
 ---
 
 ## 四大核心能力
 
 ### 1. 反向 MCP 引擎与零 Token 守望
-- **原生 Swift AX 穿透引擎（[DotAXEngine.swift](Sources/DotCrewCore/DotAXEngine.swift)）**：通过 macOS Accessibility API（`AXUIElementCopyElementAtPosition` 穿透 Chromium `AXGroup` 断层直达 `AXWebArea`）读取与驱动官方 `ChatGPT.app`，不逆向私有协议、不抓 Cookie/Token、不修改客户端二进制。
+- **原生 Swift AX 穿透、多气泡合并与多实例路由（[DotAXEngine.swift](Sources/DotCrewCore/DotAXEngine.swift)）**：通过 macOS Accessibility API（`AXUIElementCopyElementAtPosition` 穿透 Chromium `AXGroup` 断层直达 `AXWebArea`）读取与驱动官方 `ChatGPT.app`，不逆向私有协议、不抓 Cookie/Token、不修改客户端二进制；支持 Dot 实时输入指示检测（`typing_indicator_active`）、同轮次连续多气泡合并（`bubble_count`）、代码块换行保留（`//` 单行注释不粘连），以及基于进程参数解析的通用多实例 Profile 锁定（`instances` / `pin` / `unpin` / `DOTCREW_TARGET_PROFILE`）。
 - **后台无感、派单自动唤醒与零闪烁直写**：内置 `BackgroundFocusGuard`（操作后自动还原前序焦点）、`PasteboardSnapshot`（无损快照与还原剪贴板）与 `canDrive`（检测真人操作或未发送草稿 `draft_present` 时自动让路，绝不误删草稿）；被动只读检查绝不弹窗，实际派单时自动唤醒或取消最小化 `ChatGPT.app`，并优先使用无闪烁 `AXValue` 后台直写，失败再平滑回退瞬时粘贴。
-- **SQLite WAL 队列与 Commit-Point 防重发铁律（[QueueStore.swift](Sources/DotCrewCore/QueueStore.swift) · [Scheduler.swift](Sources/DotCrewCore/Scheduler.swift)）**：
+- **SQLite WAL 队列、Dot 多气泡静默窗与 Commit-Point 防重发铁律（[QueueStore.swift](Sources/DotCrewCore/QueueStore.swift) · [Scheduler.swift](Sources/DotCrewCore/Scheduler.swift)）**：
   - 越过发送提交点后若遇异常或崩溃，任务锁死为 `unconfirmed`，**绝不自动重发**，仅允许只读 `recover_answer` 补取；
-  - 每次响应返回结构化 `client_action`，超时或取消时保留 `partial_answer` + `incomplete: true`（与已核验完整 `answer` 严格隔离）。
+  - Dot 模式下结合 `typing_indicator_active`、静默窗与短回执宽限期防止过早结单，并持续写入最新 `partial_answer`；若最终汇总气泡晚到，对已 `done` 的 Dot 任务调用只读 `recover_answer` 会原子刷新更长正文；
+  - 每次响应返回结构化 `client_action` 与可选 `target_profile` / `target_alias` / `bubble_count`，超时或取消时保留 `partial_answer` + `incomplete: true`（与已核验完整 `answer` 严格隔离）。
 - **额度墙、模型锁与 `GPT-6.2 Sol (Instant)` 免费快道（[QuotaDetector.swift](Sources/DotCrewCore/QuotaDetector.swift)）**：自动识别中英文额度耗尽横幅（`升级订阅以继续`、`你的使用额度已用尽，将于 ... 恢复。`、`You've reached your usage limit`）与模型锁态（`✓` / `🔒`）；当高级模型（`GPT-6.3 Astra` / `GPT-6.1 Terra`）被锁但 `GPT-6.2 Sol (Instant)` 仍可用且无强制订阅墙时，支持通过 `dotcrew submit --sol` 或 MCP `mode="chatgpt", model="gpt-6.2-sol"` / `allow_free_fallback=true` 零额直通（默认绝不静默降级，`fallback_used` 与 `MODEL_DOWNGRADED` 全程透明可审计）。
 - **零 Token 事件守望（[WatchCommand.swift](Sources/DotCrewCore/WatchCommand.swift)）**：`dotcrew watch <job_id...>` 纯本地监听 `queue.sqlite` WAL，等待期间消耗 **0 LLM Token**，任一任务完成、转 `unconfirmed` 或阻塞立即退出并输出紧凑 JSON 唤醒主 Agent。
 
@@ -59,33 +63,33 @@
   - **B · 轮次时钟点阵（天数 × 24h）**：按项目切换（如 `AAAI` / `Spider` / 实时队列），区分深夜 `0–7h` 与日间 `7–24h` 圆点、长间隔虚线标注、连续满跑天数与首日后零漏班统计；
   - **C · 轮次节奏对照表**：标准 Booktabs 三线表，对比不同任务节奏类型、跨度/轮数、中位间隔与深夜产出。
 
-### 3. 原生 macOS 菜单栏总控台（`DotCrew.app v0.2.3`）
+### 3. 原生 macOS 菜单栏总控台（`DotCrew.app v0.2.4`）
 - 标准 macOS `.app` 应用包（`CFBundleIdentifier: io.github.harzva.dotcrew`，`LSUIElement = true`，不占 Dock 栏），双击启动即自动打开去重单顶栏的观测台窗口并在右上角菜单栏常驻（`--autoloop` / `--subagent` 可直达对应模式，`--background` 可仅菜单栏静默启动）；即使后台已有 `dotcrew mcp` 持有队列锁，GUI 依然以 Companion 模式正常打开并与后台无缝协同。图标由零依赖 CoreGraphics 脚本 [generate-icon.swift](Assets/generate-icon.swift) 在构建期动态生成 `DotCrew.icns`（仓库内不提交二进制图标）。
-- **平静待机菜单栏与一键唤醒**：无在途任务且 `ChatGPT.app` 未启动或最小化时显示平静的 `待机 · 自动唤醒`（不再亮起刺眼告警叹号），菜单栏直接提供「唤醒 ChatGPT.app」；告警仅保留给真正需要人工介入的状态（`需辅助功能权限`、`草稿阻塞`、`额度耗尽`）。
+- **平静待机菜单栏、多实例锁定展示与一键唤醒**：无在途任务且 `ChatGPT.app` 未启动或最小化时显示平静的 `待机 · 自动唤醒`（不再亮起刺眼告警叹号），菜单栏直接提供「唤醒 ChatGPT.app」；如已通过 `dotcrew pin` 锁定目标 Profile，菜单栏与「运行与后台」分页会清晰展示已锁定别名并支持一键「解除锁定」；告警仅保留给真正需要人工介入的状态（`需辅助功能权限`、`草稿阻塞`、`额度耗尽`）。
 - **左上角 ChatGPT 风格模式下拉切换器**：观测台原生顶部工具栏与内嵌 `WKWebView` 双向同步提供 `AutoLoop · 持续总控` ↔ `Subagent · 子智能体` 下拉切换（自动记忆上次选择，仅切换前台聚焦视图，后台双引擎始终同步在线），原生窗口自动隐藏重复的网页顶栏。
-- **四分页原生设置与 LaunchAgent 常驻**：内置 4 个清晰分页——**运行与后台**（一键开关 LaunchAgent 后台常驻与开机自启 `http://127.0.0.1:3858`、打开 Web 控制台、唤醒 `ChatGPT.app`、轮询与 `report.json`）、**默认模型**、**MCP 接入**、**权限与工具**（一键 `AXIsProcessTrustedWithOptions` 授权引导、安装 CLI、同步技能与打开数据目录）。
+- **四分页原生设置与 LaunchAgent 常驻**：内置 4 个清晰分页——**运行与后台**（一键开关 LaunchAgent 后台常驻与开机自启 `http://127.0.0.1:3858`、打开 Web 控制台、唤醒 `ChatGPT.app`、已锁定 Profile 管理、轮询与 `report.json`）、**默认模型**、**MCP 接入**、**权限与工具**（一键 `AXIsProcessTrustedWithOptions` 授权引导、安装 CLI、同步技能与打开数据目录）。
 
-### 4. SEP-1865 MCP App 活面板 + Codex JSON 优雅降级
-- 纯净 JSON-RPC 2.0 Stdio MCP（[MCPServer.swift](Sources/DotCrewCore/MCPServer.swift)，`serverInfo: { name: "dotcrew", version: "0.2.3" }`），不监听网络端口，stdout 严格零杂音。
-- 同时宣告 `capabilities.resources` 与 `capabilities.tools`：
-  - **MCP App 资源**：`ui://dotcrew/panel.html`（MIME `text/html;profile=mcp-app`，内含自包含 SEP-1865 `postMessage` 桥、平静待机视图、双模式切换器与零外链 CSP）；
-  - **Antigravity**：调用 `open_dotcrew_panel`（可选 `view_mode: "autoloop" | "subagent"`）等带 `_meta.ui` 的工具时自动渲染可交互活面板（支持 `aux_pane` 侧栏、会话内嵌与 `global` 全局视图），并通过应用专属工具 `dotcrew_ui_action` 触发切换模式（`switch_view_mode`）、一键唤醒（`wake_chatgpt`）、一键授权引导（`request_accessibility`）、刷新、切源/切项目、只读补取、二次确认取消与二次确认清理历史（`clear_history`）；
-  - **Codex CLI / Claude Code / 通用 stdio 宿主**：自动忽略 UI 渲染元数据，直接获得完整结构化 JSON 负载（含 `view_mode` 字段），无报错、无功能缺失。
+### 4. 双 SEP-1865 MCP App 架构（对话内嵌活卡片 + 总控台）+ Codex JSON 优雅降级
+- 纯净 JSON-RPC 2.0 Stdio MCP（[MCPServer.swift](Sources/DotCrewCore/MCPServer.swift)，`serverInfo: { name: "dotcrew", version: "0.2.4" }`），不监听网络端口，stdout 严格零杂音。
+- 同时宣告 `capabilities.resources`（**2 个资源**）与 `capabilities.tools`（**12 个工具**）：
+  - **`ui://dotcrew/card.html`（对话内嵌活卡片）**：MIME `text/html;profile=mcp-app`，`_meta.com.google.antigravity/ui.scrollable = false`、`_meta.ui.prefersBorder = false`，**仅绑定到派单工具 `submit` 与 `followup`**；运行中每 `2.5s` 自动调用 `dotcrew_ui_action(action: "job_status", job_id)` 轮询进度、流式展示多气泡进展与已锁定别名，支持展开/一键复制正文、只读复核、两步确认取消与点击「打开总控台」调用 `open_dotcrew_panel({})`；其余只读/查询/取消工具不绑定 `_meta.ui`（纯 JSON 返回）；
+  - **`ui://dotcrew/panel.html`（双模总控观测台）**：MIME `text/html;profile=mcp-app`，绑定到 `open_dotcrew_panel`（`aux_pane` 侧栏 + `global` 全局入口）与 `cadence_audit`，Subagent 视图同步展示已锁定 Profile 徽章；
+  - **Codex CLI / Claude Code / 通用 stdio 宿主**：自动忽略 UI 渲染元数据，直接获得完整结构化 JSON 负载（含 `view_mode`、`target_profile`、`target_alias`、`bubble_count`、`typing_indicator_active` 等），无报错、无功能缺失。
 
-| MCP 工具 | 用途 | UI / 备注 |
+| MCP 工具 | 用途 | 绑定 MCP App 资源 / 备注 |
 | --- | --- | --- |
-| `open_dotcrew_panel` | 返回完整仪表盘负载并打开 DotCrew 活面板（支持空参 `{}` 或 `view_mode: "autoloop" \| "subagent"`） | SEP-1865 `aux_pane` + `global` 入口 |
-| `cadence_audit` | 计算 AutoLoop 节奏复盘 A / B / C 报告 | 附 `_meta.ui` |
-| `health_check` | 只读检查辅助功能、ChatGPT 窗口、草稿、额度与队列 | 附 `_meta.ui` |
-| `submit` | 提交新任务到 Dot / ChatGPT 模式（最小化时自动唤醒，支持免费 `gpt-6.2-sol` 与 `allow_free_fallback`），返回 `job_id` 与 `watch_command` | 附 `_meta.ui` |
-| `followup` | 在已完成任务的同一会话中继续追问 | 附 `_meta.ui` |
-| `status` | 查看任务当前状态与 `client_action` | 附 `_meta.ui` |
-| `result_by_id` | 读取已核验完整结果或 `partial_answer`（`incomplete: true`） | 附 `_meta.ui` |
-| `recover_answer` | 对 `unconfirmed` / 已完成任务做只读补取（绝不重发） | 只读 |
-| `cancel_job` | 取消排队中或运行中的任务（保留 `partial_answer`） | 支持保留残稿 |
-| `usage_limits` | 读取缓存或实时额度横幅、可用模型与已锁模型 | 支持 `--refresh` |
-| `list_jobs` | 列出近期队列任务与各状态计数 | 只读 |
-| `dotcrew_ui_action` | 面板内交互动作（`switch_view_mode`、`wake_chatgpt`、`request_accessibility`、刷新、切源、切项目、补取、二次确认取消、二次确认清理历史 `clear_history`） | `_meta.ui.visibility = ["app"]` |
+| `open_dotcrew_panel` | 返回完整仪表盘负载并打开 DotCrew 总控台（支持空参 `{}` 或 `view_mode: "autoloop" \| "subagent"`） | `ui://dotcrew/panel.html`（`aux_pane` + `global`，可由内嵌卡片呼起） |
+| `cadence_audit` | 计算 AutoLoop 节奏复盘 A / B / C 报告 | `ui://dotcrew/panel.html` |
+| `health_check` | 只读检查辅助功能、ChatGPT 窗口、已锁定实例、草稿、额度与队列（仅在用户明确要求 DotCrew / `ChatGPT.app` 时调用，勿主动探测） | 纯 JSON（无内嵌卡片 · 只读） |
+| `submit` | 提交新任务到 Dot / ChatGPT 模式（最小化时自动唤醒，支持 Dot 多气泡等待、免费 `gpt-6.2-sol`、`allow_free_fallback` 与可选 `attachments` 最多 5 个本地图片/PDF），返回 `job_id` 与 `watch_command` | `ui://dotcrew/card.html`（内嵌活卡片） |
+| `followup` | 在已完成任务的同一会话中继续追问（支持可选 `attachments` 最多 5 个本地图片/PDF） | `ui://dotcrew/card.html`（内嵌活卡片） |
+| `status` | 查看任务当前状态、`bubble_count` 与 `client_action` | 纯 JSON（无内嵌卡片 · 只读） |
+| `result_by_id` | 读取已核验完整结果或 `partial_answer`（`incomplete: true`） | 纯 JSON（无内嵌卡片 · 只读） |
+| `recover_answer` | 对 `unconfirmed` 或晚到多气泡的 `done` Dot 任务做只读补取/补全（绝不重发） | 纯 JSON（无内嵌卡片 · 只读） |
+| `cancel_job` | 取消排队中或运行中的任务（保留 `partial_answer`） | 纯 JSON（无内嵌卡片） |
+| `usage_limits` | 读取缓存或实时额度横幅、可用模型与已锁模型 | 纯 JSON（无内嵌卡片 · 支持 `--refresh`） |
+| `list_jobs` | 列出近期队列任务与各状态计数 | 纯 JSON（无内嵌卡片 · 只读） |
+| `dotcrew_ui_action` | 面板/卡片内交互动作（`job_status`、`switch_view_mode`、`wake_chatgpt`、`request_accessibility`、刷新、切源、切项目、补取、两步取消、两步清理历史 `clear_history`） | `_meta.ui.visibility = ["app"]` |
 
 ---
 
@@ -157,11 +161,16 @@ bash scripts/build-app.sh --check-only --scratch-path /tmp/dotcrew-build
    # 导出单文件独立 HTML 观测台（离线可用、支持明暗模式与交互切换）
    dotcrew cadence --report ../../evidence/report.json --export-html /tmp/dotcrew-panel.html
    ```
-4. **后台常驻（LaunchAgent）、本地 Web 控制台、GUI 启动参数与队列命令**：
+4. **多实例 Profile 锁定、后台常驻（LaunchAgent）、本地 Web 控制台、GUI 启动参数与队列命令**：
+   - 多实例 Profile 锁定：
+     - `dotcrew instances [--json]`：列出本机全部运行中的 `ChatGPT.app` 实例（PID、窗口标题、Profile 标识与当前锁定状态）
+     - `dotcrew pin <profile_or_pid> [--alias NAME] [--user-data-dir PATH] [--json]`：将 DotCrew 跨重启持久锁定至指定实例 Profile（写入 `settings.json`；也可用 `DOTCREW_TARGET_PROFILE=<profile>` 环境变量单次覆盖）
+     - `dotcrew unpin [--json]`：清除锁定，恢复自动实例选择
    - LaunchAgent 后台常驻与开机自启：`dotcrew autostart <on|off|status> [--port 3858] [--report FILE] [--json]`（写入 `~/Library/LaunchAgents/io.github.harzva.dotcrew.web.plist`，保持 `http://127.0.0.1:3858` 开机常驻，也可在设置 → `运行与后台` 一键开关）
-   - 本地 Web 控制台：`dotcrew web [--port 3858] [--mode autoloop|subagent] [--open]`（仅绑定 `127.0.0.1`，提供实时双模界面与防跨站 `Origin` 校验的 `/api/dashboard`、`/api/action` 接口；`DotCrew.app` 启动时也会自动托管该回环端口）
+   - 本地 Web 控制台与内嵌卡预览：`dotcrew web [--port 3858] [--mode autoloop|subagent] [--open]`（仅绑定 `127.0.0.1`，提供 `/` 总控台、`/card?job_id=...` 活卡片视图与防跨站 `Origin` 校验的 `/api/dashboard`、`/api/job`、`/api/action` 接口；`dotcrew card-preview --out <PATH> [--state done|running]` 可导出独立离线卡片 HTML 快照）
    - GUI 启动参数：`DotCrew --autoloop`（直接打开 AutoLoop 复盘视图）、`DotCrew --subagent`（直接打开 Subagent 控制台视图）、`DotCrew --observatory`、`DotCrew --settings`、`DotCrew --background`（仅菜单栏常驻）
-   - 队列命令：`dotcrew submit [--sol | --allow-free-fallback]` / `followup` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `web` / `autostart` / `mcp`
+   - 队列命令：`dotcrew submit [--sol | --allow-free-fallback] [--attach <path>]...` / `followup [--attach <path>]...` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `web` / `autostart` / `instances` / `pin` / `unpin` / `mcp`
+   - 附件约束（与 `gemini_worker` 对齐）：最多 **5** 个本地文件（`png` / `jpg` / `jpeg` / `webp` / `gif` / `pdf`，单文件 ≤ **25 MB**，`--attachment` 为 `--attach` 别名）；入队前 fail-fast 校验（`invalid_attachment`，拒绝符号链接、缺失/空/目录/不可读文件与敏感文件名），去重保序；粘贴失败直接报错（`attachment_attach_failed`），**绝不静默丢弃附件改为纯文本发送**。
    - `dotcrew install-cli`：建立 `~/.local/bin/dotcrew` 软链
    - `dotcrew sync-skills [--target DIR]`：同步内置 `SKILL.md` 到本机 Agent 技能目录
    - `dotcrew connect <agy|codex|claude|cursor> [--write|--remove]`：打印或安全写入/移除 MCP 配置（带 `0600` 备份）

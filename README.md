@@ -29,7 +29,7 @@
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> 在 **`DotCrew.app v0.2.3`** 中，窗口左上角提供 **ChatGPT 风格模式下拉切换器**（`AutoLoop · 持续总控` ↔ `Subagent · 子智能体`）：切换仅改变前台视图焦点，**后台 AutoLoop 与 Subagent 双引擎始终同步在线**；派单时如 `ChatGPT.app` 处于最小化或未启动状态将自动后台唤醒并恢复原窗口焦点。
+> 在 **`DotCrew.app v0.2.4`** 中，窗口左上角提供 **ChatGPT 风格模式下拉切换器**（`AutoLoop · 持续总控` ↔ `Subagent · 子智能体`）：切换仅改变前台视图焦点，**后台 AutoLoop 与 Subagent 双引擎共用同一份 SQLite WAL 并始终同步在线**；支持 **Dot 异步多气泡真闭环等待**、**对话内嵌活卡片（`ui://dotcrew/card.html`，仅绑定 `submit` / `followup`）+ 总控台（`ui://dotcrew/panel.html`）双 MCP App**、**原生附件（`attachments` / `--attach`，最多 5 个本地 PNG/JPEG/WebP/GIF/PDF）**、**逐任务账号来源标记（`target_profile` / `target_alias`）与统一队列筛选**、**多实例 Profile 跨重启锁定**，以及派单时后台自动唤醒 `ChatGPT.app`。
 
 ## 给 Agent 的提示词（直接复制发送）
 
@@ -89,41 +89,48 @@ Dot 自身执行    CodeBuddy        Codex         本地工具
            Dot 汇总、复查、交付
 ```
 
-## DotCrew.app v0.2.3（仅限 macOS 14+）：丝滑后台自动唤醒、双模式总控台与反向 MCP App
+## DotCrew.app v0.2.4（仅限 macOS 14+）：Dot 多气泡真闭环、对话内嵌活卡片与多实例锁定
 
 > **平台说明**：`DotCrew.app` 仅限 **macOS 14.0+**（Universal 2：Apple Silicon + Intel）与官方 macOS `ChatGPT.app`；DotCrew 网页指令页、12 个场景库与 Python 离线规划工具依然跨平台、零依赖。仓库仅保存纯净 Swift 源码，零二进制入库，Universal 2 `.app` 由 GitHub Actions 自动编译并发布至 [GitHub Releases](https://github.com/Harzva/dot-autoloop/releases)。
 
 ```text
-Antigravity (SEP-1865 MCP App 活面板) / Codex / Claude Code / 其他账号脚本
+Antigravity (内嵌活卡片 ui://dotcrew/card.html + 总控台 ui://dotcrew/panel.html) / Codex / Claude Code
         ▲  │
-        │  │  stdio MCP（12 工具 + ui://dotcrew/panel.html）/ CLI / 0-Token watch
+        │  │  stdio MCP（12 工具 + 双 SEP-1865 资源）/ CLI（instances · pin · unpin）/ 0-Token watch
         │  ▼
-  DotCrew.app v0.2.3（左上角双模式切换：AutoLoop · 持续总控 ↔ Subagent · 子智能体）
-        ▲  │  ├─ 菜单栏静默待机 + Observatory 去重顶栏 + LaunchAgent 常驻 Web 控制台 (:3858)
-        │  │  └─ 派单自动后台唤醒 + 零闪烁 AXValue 优先直写（不抢焦点、不删草稿）
+  DotCrew.app v0.2.4（双模式切换：AutoLoop · 持续总控 ↔ Subagent · 子智能体 · Profile 跨重启锁定）
+        ▲  │  ├─ 菜单栏静默待机 + Observatory 去重顶栏 + LaunchAgent 常驻 Web 控制台 (:3858 & /card)
+        │  │  └─ Dot 异步多气泡真闭环（正在输入检测 + 静默窗 + 气泡合并）+ 派单自动唤醒 + 零闪烁直写
         │  ▼
-  ChatGPT.app（Dot / ChatGPT · 含免费 GPT-6.2 Sol Instant 快道） ◄──► DotCrew AutoLoop
+  ChatGPT.app（Dot / ChatGPT · 支持多隔离实例锁定 & 免费 GPT-6.2 Sol Instant 快道） ◄──► DotCrew AutoLoop
 ```
 
-1. **`v0.2.3` 丝滑后台体验与零术语界面**：
-   - **派单自动唤醒 + 零闪烁直写**：被动只读体检（`probe` / `health_check`）保持零点击、不扰民；真正派单时若 `ChatGPT.app` 最小化或未启动会自动在后台唤醒并还原前序窗口焦点，输入优先尝试无闪烁 `AXValue` 后台直写，失败再平滑回退到瞬时粘贴。
-   - **平静待机与一键动作**：空闲/最小化时呈现平静的「待机 · 有任务自动唤醒」（彻底移除底层调试术语），提供一键「立即唤醒」、一键「辅助功能授权」、两步确认「一键清理历史（`clear_history`）」与去重后的原生单顶栏 + 四分页设置面板。
-   - **内置 LaunchAgent 后台常驻**：支持 `dotcrew autostart on|off|status` 与设置页一键开关，开机常驻本机回环 Web 控制台（`http://127.0.0.1:3858`）；窗口左上角 **ChatGPT 风格模式下拉切换器**（`AutoLoop · 持续总控` ↔ `Subagent · 子智能体`）仅切前台焦点，后台双引擎始终同步在线。
-2. **As Subagent 反向 MCP 引擎与免费快道**：原生 Swift AX 穿透官方 `ChatGPT.app`，配 SQLite WAL 队列与 Commit-Point `unconfirmed` 防重发铁律（只读 `recover_answer` 补取，绝不重发）、中英文额度墙 / 模型锁 / 降级识别（`升级订阅以继续` / `你的使用额度已用尽` / `MODEL_DOWNGRADED`）、免费 **`GPT-6.2 Sol (Instant)` 快道（`dotcrew submit --sol`）**，并用 0-Token 本地 `watch` 打通跨账号事件回传。
-3. **AutoLoop 节奏复盘（Cadence Audit · A / B / C 三联视图）**：原生 Swift 引擎融合本机实时队列、`evidence/report.json` 与 `plan.local.json`（真实标注数据来源，绝不伪造实时数据），输出 **A · 多任务持续时间轴**（含跨账号接力虚线）、**B · 24h × 天数轮次时钟点阵**（深夜 `0–7h` vs 日间 `7–24h` 与零漏班统计）及 **C · Booktabs 三线节奏对照表**。
-4. **Antigravity SEP-1865 MCP App 活面板 + Codex JSON 优雅模式**：同时宣告 `resources`（`ui://dotcrew/panel.html`，`text/html;profile=mcp-app`）与 `tools`（含支持 `view_mode` 参数的侧栏 `aux_pane` / 全局入口 `open_dotcrew_panel`、`cadence_audit` 与应用内动作 `dotcrew_ui_action`）；在 Antigravity 内直接渲染可交互双模式活面板，在 Codex / Claude Code 等宿主内自动优雅返回完整结构化 JSON。
+1. **`v0.2.4` 真闭环 Dot 异步多气泡等待与精准解析**：
+   - 实时识别 Dot WebArea 中的输入中指示（`正在输入` / `is typing` / `正在思考`），自动将同一用户轮次下的连续多条助手气泡合并为完整正文（`\n\n` 分隔并去重），并在流式生成期间持续更新 `partial_answer`；
+   - 针对 Dot 先回「收到，我先核对一下…」再后台补发正式报告的异步习惯，内置**静默窗口 + 短回执宽限期**，绝不把短确认气泡误判为最终完成；若后续气泡仍晚到，只读 `recover_answer` 也可安全补全已 `done` 任务的正文（绝不重发）；同步修复 Dot 任务卡片误污染 `active_model` 与 ChatGPT 代码块 `//` 单行注释丢失换行。
+2. **双 SEP-1865 MCP App 架构（内嵌活卡片仅绑 `submit` / `followup` + 总控台）+ Codex JSON 优雅降级**：
+   - **`ui://dotcrew/card.html`（对话内嵌活卡片，`scrollable: false`）**：**仅**绑定在 `submit` 与 `followup` 上。其余 7 个只读/查询/取消工具（`health_check`、`usage_limits`、`list_jobs`、`status`、`result_by_id`、`recover_answer`、`cancel_job`）返回纯结构化 JSON、不挂内嵌卡片，且模型不会主动调用 `health_check`。精简冷灰暗/亮活卡片对齐 Bot Studio 视觉并支持透明 iframe 嵌入，提供可点击复制的短任务 ID（零抖动原位反馈）、静默附件元数据、刷新同步时间戳、每 `2.5s` 自动轮询 `job_status`、只读复核、两步取消与一键打开总控台；
+   - **`ui://dotcrew/panel.html`（`aux_pane` 侧栏 & `global` 总控台）**：由 `open_dotcrew_panel` 与 `cadence_audit` 打开，展示 **AutoLoop 节奏复盘 A / B / C 三联视图**与 Subagent 锁定态总览；在 Codex CLI / Claude Code 等纯文本宿主上自动优雅降级为完整结构化 JSON。
+3. **原生附件支持（`attachments` / `--attach`）与安全硬拦截**：
+   - `submit` 与 `followup` 支持附带最多 **5 个本地 PNG / JPEG / WebP / GIF / PDF 文件**（单文件 ≤ 25 MB，CLI 支持重复 `--attach` / `--attachment`），在入队前严格拒绝符号链接、目录、空文件、越界路径与敏感文件名，失败时诚实报错、**绝不**静默退回纯文本发送。
+4. **通用多实例 Profile 锁定与逐任务账号来源标记（Mixed-Account Provenance）**：
+   - 本机同时运行多个隔离 `ChatGPT.app` 实例时，可用 `dotcrew instances` 列出所有实例与 Profile，用 `dotcrew pin <profile_or_pid> --alias <name>` 跨重启持久锁定目标实例（或通过 `DOTCREW_TARGET_PROFILE` 环境变量单次覆盖），随时 `dotcrew unpin` 解除。
+   - AutoLoop 与 Subagent 共享同一引擎与统一队列；每条新任务在入队与派发时记录真实的 `target_profile` / `target_alias`，混账号任务同队列展示克制来源标签并提供可选按账号筛选（历史旧记录保持未标记，绝不按当前全局锁定态反推篡改）。
+5. **丝滑后台体验、免费快道与常驻 Web 控制台**：
+   - 延续 `v0.2.3` 派单自动后台唤醒 + 零闪烁 `AXValue` 优先直写、平静待机菜单栏与零术语界面、免费 **`GPT-6.2 Sol (Instant)` 快道（`dotcrew submit --sol`）**、0-Token `watch`、`unconfirmed` 绝不重发、草稿保护，以及内置 LaunchAgent 后台常驻（`dotcrew autostart on|off|status`，回环 Web 控制台 `http://127.0.0.1:3858` 与 `/card`）。
 
 > **权限口径说明**：浏览器打开 `http://127.0.0.1:3858` 本身无需任何权限；在已授权终端/宿主内运行 `dotcrew web` 直接继承宿主辅助功能权限；独立运行 `DotCrew.app` 或开启 `dotcrew autostart on`（LaunchAgent）则需一次性授予 `DotCrew.app` 辅助功能权限（使用 `--sign-identity "Developer ID Application: ..."` 正式签名后跨版本升级永久有效）。
 
-**三步上手**（完整说明与 MCP 工具表见 [plugins/dotcrew-app/README.md](plugins/dotcrew-app/README.md) · Agent 协作规范见 [SKILL.md](plugins/dotcrew-app/SKILL.md) · 双模式真机实测日志见 [LIVE-TEST-REPORT-v0.2.1.md](plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md)）：
+**三步上手**（完整说明与 MCP 工具表见 [plugins/dotcrew-app/README.md](plugins/dotcrew-app/README.md) · Agent 协作规范见 [SKILL.md](plugins/dotcrew-app/SKILL.md) · 实测报告见 [v0.2.4](plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.4.md) / [v0.2.1](plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md)）：
 
 ```sh
 # 1. 一行自动安装最新版 DotCrew.app（自动校验 SHA-256、安装到 /Applications/、注册 CLI 与 Skill）：
 curl -fsSL https://raw.githubusercontent.com/Harzva/dot-autoloop/main/plugins/dotcrew-app/scripts/install-macos.sh | bash
 # 2. 一行接入 Antigravity / Codex / Claude Code / Cursor（自动写入配置并留 0600 备份）：
 dotcrew connect agy --write      # 或 codex / claude / cursor
-# 3. 可选：开启后台 Web 控制台开机常驻（127.0.0.1:3858），或走免费 GPT-6.2 Sol Instant 快道派单：
-dotcrew autostart on && dotcrew submit --sol --prompt "用三句话总结当前仓库架构"
+# 3. 可选：多实例按 Profile 锁定、开启后台 Web 常驻（127.0.0.1:3858），或走免费 GPT-6.2 Sol Instant 快道派单：
+dotcrew instances && dotcrew pin <profile_or_pid> --alias work
+dotcrew autostart on && dotcrew submit --sol --attach ./diagram.png --prompt "用三句话总结当前仓库架构"
 ```
 
 ## 先挑一件小事交给 Dot

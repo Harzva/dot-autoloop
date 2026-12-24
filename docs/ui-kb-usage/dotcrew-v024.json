@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "iteration": "dotcrew-v024",
+  "scope": "DotCrew v0.2.4 双 SEP-1865 MCP App 活界面（对话内嵌 Subagent 活卡片 ui://dotcrew/card.html + 总控观测台 ui://dotcrew/panel.html 已锁定 Profile 徽章）",
+  "problem_evidence": [
+    "DotCrew v0.2.3 仅提供单一全页型观测台资源 ui://dotcrew/panel.html；当 Agent 在聊天流中调用 submit / status / result_by_id / followup / recover_answer / health_check 等 Subagent 工具时，缺少紧凑、不可内部滚动（scrollable: false）且能自动轮询多气泡进度的对话内嵌活卡片。",
+    "Dot 异步多气泡任务在运行期（收到短回执后等待后台核验正文）与多实例 Profile 锁定场景下，用户需要在聊天内一眼看到当前锁定别名、已耗时、多气泡流式进展与快捷操作（展开/复制、只读复核、两步取消、一键打开总控台），并在总控台 Subagent 视图中核对当前锁定 Profile。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "DotCrew 对话内嵌 Subagent 活卡片（ui://dotcrew/card.html）",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift, plugins/dotcrew-app/Sources/DotCrewCore/MCPServer.swift, plugins/dotcrew-app/Sources/DotCrewCore/WebConsoleServer.swift",
+      "version": "0.2.4",
+      "mode": "adapted",
+      "mechanism": "单文件零外链自包含 HTML（default-src 'none' 安全，声明 _meta.ui.prefersBorder=false 与 _meta.com.google.antigravity/ui.scrollable=false），优先适配 Antigravity 宿主 CSS 变量并回退暖纸浅色 #FAF8F4 / 暖炭深色 #141312；通过 SEP-1865 postMessage 桥接入 ui/initialize、tool-input、tool-result、host-context-changed 与 ResizeObserver size-changed；运行态每 2.5s 自动调用 dotcrew_ui_action(action='job_status', job_id)（或回环 Web /api/action）轮询单任务进度并流式呈现多气泡 partial_answer，终态立即停轮询，提供展开/一键复制、只读复核、两步确认取消与一键呼起 open_dotcrew_panel({})。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift",
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPServer.swift",
+        "plugins/dotcrew-app/Sources/DotCrewCore/WebConsoleServer.swift"
+      ],
+      "reason": "让任意 SEP-1865 宿主在对话内零干扰呈现紧凑活卡片，同时在 Codex CLI 等纯文本宿主上完整保留结构化 JSON 输出。"
+    },
+    {
+      "library": "Project",
+      "component": "DotCrew 总控台 Subagent 已锁定 Profile 徽章（ui://dotcrew/panel.html）",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift, plugins/dotcrew-app/Sources/DotCrewCore/DotAXEngine.swift",
+      "version": "0.2.4",
+      "mode": "adapted",
+      "mechanism": "在 panel.html 的 Subagent 概览中读取 health.probe.profile_alias / health.probe.profile_id，有锁定时清晰展示无框低噪徽章「已锁定：alias (profile_id)」，延续 v0.2.3 暖纸/暖炭双主题、零术语待机态与 native-host 单顶栏去重。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "多实例 Profile 锁定场景下提供可核验的目标实例归属提示，避免跨账号误派。"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 无框极简与 SEP-1865 MCP App 尺寸自适应规范",
+      "source": "references/design-workflow.md",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "所有操作按钮采用 border: 0、box-shadow: none 的平面层次区分，严格零深绿/军绿色，提供 2px :focus-visible 焦点环、prefers-reduced-motion 与 forced-colors 适配，确保 card.html（320px–768px）与 panel.html（320px–1440px）全程零横向溢出与裁切。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "统一内嵌活卡片与观测台的纸面编辑式质感，满足 L3 ui-kb audit --style-advisory --strict 零告警门禁。"
+    },
+    {
+      "library": "BoardUI",
+      "component": "Nested Scrollable Status Card with Heavy Border Chrome",
+      "source": "boardui-components",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "带内部固定滚动条、重投影外框与独立图标库依赖的通用进度卡片。",
+      "implementation": [],
+      "reason": "与对话内嵌卡片 scrollable: false / prefersBorder: false 约束和单文件零外链 CSP 冲突，且容易引发嵌套滚动劫持。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": 1,
+      "after": 2,
+      "evidence": "聊天流内嵌活卡片直接暴露运行进度、多气泡等待提示、一键复制回复、只读复核、两步取消与「打开总控台」，无需离开当前对话即可闭环操作。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": 1,
+      "after": 2,
+      "evidence": "顶行收敛为 DotCrew Subagent + 模式/锁定别名徽章 + 状态与计时，次行呈现会话名与短 job_id，正文区可折叠展开，主次分明无视觉堆砌。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": 2,
+      "after": 2,
+      "evidence": "面向 320px–768px 对话内嵌宽度（card.html）与 320px–1440px 侧栏/全窗宽度（panel.html）分层排版，通过 ResizeObserver 动态上报高度，实测零内部滚动陷阱、零裁切与零横向溢出。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": 2,
+      "after": 2,
+      "evidence": "无缝接入 Antigravity 宿主 CSS 变量并保留暖纸 #FAF8F4 / 暖炭 #141312、赤陶 #A64222 与靛灰 #2C547E 回退色板，实测零深绿/军绿色，WCAG AA 最小对比度 4.75:1（浅色）/ 5.26:1（深色）。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": 1,
+      "after": 2,
+      "evidence": "Playwright 实测展开/折叠长回复、复制回复（role=\"status\"「已复制」）、运行态两步确认取消（含 Escape 回退）及 2.5s 自动轮询均即时响应且零控制台报错。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": 2,
+      "after": 2,
+      "evidence": "终态立即停止轮询，空闲态零持续动画，完整遵守 prefers-reduced-motion: reduce。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": 2,
+      "after": 2,
+      "evidence": "100% 无框平面控件具备语义 aria-label、2px solid rgb(166, 66, 34) :focus-visible 焦点环与 forced-colors 支持，全部测试视口零溢出。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": 2,
+      "after": 2,
+      "evidence": "所有状态、气泡计数、计时与锁定 Profile 均严格来源于实时 SQLite 与 AX 探测回执，不伪造完成态或隐藏降级信息。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "validate_usage.py docs/ui-kb-usage/dotcrew-v024.json",
+      "status": "PASS",
+      "evidence": "结构校验 PASS（errors: []），确认 schema、相对来源路径与全部字段规范。"
+    },
+    {
+      "check": "swift test --package-path plugins/dotcrew-app -j 4 -Xswiftc -warnings-as-errors",
+      "status": "PASS",
+      "evidence": "32/32 单元测试通过（1.075s，0 错误 0 警告），覆盖双 SEP-1865 资源（panel.html + card.html）、job_status、GET /card、多气泡合并与送达失败快拒。"
+    },
+    {
+      "check": "ui-kb audit --style-advisory --strict (card-v024-done.html, card-v024-running.html, panel-v024-subagent.html)",
+      "status": "PASS",
+      "evidence": "card-v024-done.html 与 card-v024-running.html 在 768x900/480x900/390x844/320x568，panel-v024-subagent.html 在 1440x900/420x900/320x568 全部 exit 0（0 hard failures、0 warnings）。"
+    },
+    {
+      "check": "Playwright E2E + 实图核验（11 张跨视口浅/深主题截图 + 展开/复制/两步取消交互）",
+      "status": "PASS",
+      "evidence": "逐张实图人工核验 560x480 浅/深内嵌卡、390x560 移动内嵌卡及 1440x900/420x900/320x568 Subagent 总控台；0 控制台报错、0 深绿/军绿、0 横向溢出、0 裁切，最小对比度 4.75:1（浅）/ 5.26:1（深），展开/复制/两步取消与 2.5s 自动轮询均通过。"
+    },
+    {
+      "check": "python3 -B -m unittest discover -s tests && python3 -B dotloop.py demo",
+      "status": "PASS",
+      "evidence": "仓库文档、相对链接与离线规划器测试 38/38 通过，dotloop.py demo 3/3 通过。"
+    }
+  ],
+  "limitations": [
+    "尚未进行 macOS VoiceOver 实机朗读测试；非 UI 宿主（如 Codex CLI）按设计优雅降级为纯结构化 JSON，不渲染 HTML 卡片。"
+  ]
+}

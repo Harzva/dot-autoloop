@@ -45,8 +45,10 @@ public final class DotCrewMCPServer {
   }
 
   public static let serverInstructions: String =
-    "DotCrew bridges prompts to macOS ChatGPT.app (com.openai.codex, Dot / ChatGPT mode), runs AutoLoop Cadence Audits (A/B/C), and serves the SEP-1865 MCP App panel (ui://dotcrew/panel.html). "
+    "DotCrew bridges prompts to macOS ChatGPT.app (com.openai.codex, Dot / ChatGPT mode), runs AutoLoop Cadence Audits (A/B/C), and serves dual SEP-1865 MCP App resources: the full Observatory panel (ui://dotcrew/panel.html) and the compact inline Subagent live card (ui://dotcrew/card.html). "
+    + "Do NOT proactively call health_check or any other DotCrew tool unless the user explicitly asks for DotCrew / ChatGPT.app dispatch or AutoLoop cadence audit. "
     + "Call open_dotcrew_panel({}) to open the live editorial cadence observatory or cadence_audit to query Panels A/B/C directly. "
+    + "Only submit and followup bind ui://dotcrew/card.html inline in SEP-1865 hosts (both accept optional attachments: up to 5 local PNG/JPEG/WebP/GIF/PDF paths, max 25 MB each, no symlinks or secret files); read-only, query, and cancellation tools (health_check, usage_limits, list_jobs, status, result_by_id, recover_answer, cancel_job) return pure structured JSON with no inline card. "
     + "After submit or followup, immediately run the returned watch_command in a background shell (0 LLM tokens) to wake on completion, unconfirmed state, or quota block. "
     + "NEVER resend an unconfirmed job — call read-only recover_answer(job_id) first. "
     + "If quota_exhausted or model_locked is returned, inspect available_models and reset_at_raw instead of retrying the locked model. "
@@ -201,7 +203,7 @@ public final class DotCrewMCPServer {
         "jsonrpc": "2.0",
         "id": id,
         "result": [
-          "resources": [MCPAppUI.resourceDefinition],
+          "resources": [MCPAppUI.resourceDefinition, MCPAppUI.cardResourceDefinition],
         ],
       ]
 
@@ -374,6 +376,7 @@ public final class DotCrewMCPServer {
       let windowHint = try optString(args, "window_title_hint")
       let pidHint = try optInt32(args, "pid_hint")
       let allowFreeFallback = try optBool(args, "allow_free_fallback") ?? false
+      let attachments = try optStringArray(args, "attachments")
       let res = try service.submit(
         prompt: prompt,
         mode: mode,
@@ -383,7 +386,8 @@ public final class DotCrewMCPServer {
         requestID: requestID,
         windowTitleHint: windowHint,
         pidHint: pidHint,
-        allowFreeFallback: allowFreeFallback
+        allowFreeFallback: allowFreeFallback,
+        attachments: attachments
       )
       return try DotJSON.encodeObject(res)
 
@@ -399,11 +403,13 @@ public final class DotCrewMCPServer {
         timeoutSec = nil
       }
       let requestID = try optString(args, "request_id")
+      let attachments = try optStringArray(args, "attachments")
       let res = try service.followup(
         jobID: jobID,
         prompt: prompt,
         timeoutSec: timeoutSec,
-        requestID: requestID
+        requestID: requestID,
+        attachments: attachments
       )
       return try DotJSON.encodeObject(res)
 
@@ -466,6 +472,7 @@ public final class DotCrewMCPServer {
     case "dotcrew_ui_action":
       let action = try reqString(args, "action")
       _ = try parseViewMode(args["view_mode"])
+      _ = try optBool(args, "include_answer")
       return try service.handleUIAction(action: action, params: args)
 
     default:
@@ -552,6 +559,22 @@ public final class DotCrewMCPServer {
       throw DotProblem("invalid_params", message: "Invalid boolean parameter: \(key)")
     }
     return b
+  }
+
+  private func optStringArray(_ args: [String: Any], _ key: String) throws -> [String]? {
+    guard let val = args[key], !(val is NSNull) else { return nil }
+    guard let raw = val as? [Any] else {
+      throw DotProblem("invalid_params", message: "Invalid array parameter: \(key)")
+    }
+    var items: [String] = []
+    items.reserveCapacity(raw.count)
+    for element in raw {
+      guard let s = element as? String else {
+        throw DotProblem("invalid_params", message: "Invalid string element in parameter: \(key)")
+      }
+      items.append(s)
+    }
+    return items
   }
 
   // MARK: - Cancellation Tracking
@@ -728,7 +751,7 @@ public final class DotCrewMCPServer {
     [
       "name": "health_check",
       "description":
-        "Read-only health check for DotCrew: verifies SQLite WAL queue, live ChatGPT.app AX WebArea reachability, active/unconfirmed counts, quota banner state, and recommended client_action.",
+        "Read-only health check for DotCrew: verifies SQLite WAL queue, live ChatGPT.app AX WebArea reachability, active/unconfirmed counts, quota banner state, and recommended client_action. Returns pure structured JSON (no inline card). Do NOT call proactively unless the user explicitly asked for DotCrew / ChatGPT.app.",
       "annotations": annotations(
         title: "Health Check",
         readOnly: true,
@@ -736,7 +759,6 @@ public final class DotCrewMCPServer {
         idempotent: true,
         openWorld: false
       ),
-      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -763,7 +785,7 @@ public final class DotCrewMCPServer {
         idempotent: false,
         openWorld: true
       ),
-      "_meta": MCPAppUI.panelMeta,
+      "_meta": MCPAppUI.inlineCardMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -809,6 +831,13 @@ public final class DotCrewMCPServer {
             "type": "integer",
             "description": "Optional ChatGPT.app process ID hint.",
           ],
+          "attachments": [
+            "type": "array",
+            "items": ["type": "string"],
+            "maxItems": DotAttachmentValidator.maxAttachments,
+            "description":
+              "Optional local file paths to attach (max 5; PNG/JPEG/WebP/GIF/PDF, max 25 MB each; rejects symlinks, missing/empty/dir files, and sensitive filenames). Fails fast with invalid_attachment or attachment_attach_failed; never silently sends text-only.",
+          ],
         ],
         "required": ["prompt"],
         "additionalProperties": false,
@@ -825,7 +854,7 @@ public final class DotCrewMCPServer {
         idempotent: false,
         openWorld: true
       ),
-      "_meta": MCPAppUI.panelMeta,
+      "_meta": MCPAppUI.inlineCardMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -848,6 +877,13 @@ public final class DotCrewMCPServer {
             "type": "string",
             "description": "Optional idempotency key for this follow-up turn.",
           ],
+          "attachments": [
+            "type": "array",
+            "items": ["type": "string"],
+            "maxItems": DotAttachmentValidator.maxAttachments,
+            "description":
+              "Optional local file paths to attach (max 5; PNG/JPEG/WebP/GIF/PDF, max 25 MB each; rejects symlinks, missing/empty/dir files, and sensitive filenames). Fails fast with invalid_attachment or attachment_attach_failed; never silently sends text-only.",
+          ],
         ],
         "required": ["job_id", "prompt"],
         "additionalProperties": false,
@@ -864,7 +900,6 @@ public final class DotCrewMCPServer {
         idempotent: true,
         openWorld: false
       ),
-      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -888,7 +923,6 @@ public final class DotCrewMCPServer {
         idempotent: true,
         openWorld: false
       ),
-      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -911,7 +945,7 @@ public final class DotCrewMCPServer {
     [
       "name": "recover_answer",
       "description":
-        "Strictly read-only recovery of an unconfirmed or completed job from ChatGPT.app without EVER pressing Send. Upgrades unconfirmed -> done if a finished reply is found, or preserves partial_answer if still generating.",
+        "Strictly read-only recovery of an unconfirmed or completed job from ChatGPT.app without EVER pressing Send. Upgrades unconfirmed -> done if a finished reply is found, refreshes late Dot multi-bubble replies on done jobs, or preserves partial_answer if still generating.",
       "annotations": annotations(
         title: "Recover Answer (Read-Only)",
         readOnly: true,
@@ -1037,7 +1071,7 @@ public final class DotCrewMCPServer {
     [
       "name": "dotcrew_ui_action",
       "description":
-        "App-only SEP-1865 UI control bridge for the DotCrew Cadence Observatory panel (refresh, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history with explicit confirm=true, wake_chatgpt, and request_accessibility).",
+        "App-only SEP-1865 UI control bridge for the DotCrew Cadence Observatory panel and inline Subagent live card (refresh, job_status, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history with explicit confirm=true, wake_chatgpt, and request_accessibility).",
       "annotations": annotations(
         title: "DotCrew UI Action",
         readOnly: false,
@@ -1053,6 +1087,7 @@ public final class DotCrewMCPServer {
             "type": "string",
             "enum": [
               "refresh",
+              "job_status",
               "switch_view_mode",
               "switch_source",
               "select_project",
@@ -1095,7 +1130,12 @@ public final class DotCrewMCPServer {
           ],
           "job_id": [
             "type": "string",
-            "description": "Target job ID for recover_job or cancel_job.",
+            "description": "Target job ID for job_status, recover_job, or cancel_job.",
+          ],
+          "include_answer": [
+            "type": "boolean",
+            "default": true,
+            "description": "Optional flag for job_status to include answer / partial_answer (default true).",
           ],
           "allow_switch": [
             "type": "boolean",

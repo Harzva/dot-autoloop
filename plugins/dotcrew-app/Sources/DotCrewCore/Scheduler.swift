@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Darwin
 import Foundation
+import SQLite3
 
 // MARK: - JSON & Stderr Logging Helpers (NEVER touch stdout)
 
@@ -107,6 +108,12 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
   public let lockedModels: [String]?
   public let resetAtRaw: String?
   public let resetAtISO: String?
+  public let targetProfile: String?
+  public let targetAlias: String?
+  public let bubbleCount: Int?
+  public let typingIndicatorActive: Bool?
+  public let attachments: [String]?
+  public let attachmentCount: Int?
   public let clientAction: ClientAction
   public let watchCommand: String?
   public let nextStep: String
@@ -139,6 +146,12 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     lockedModels: [String]? = nil,
     resetAtRaw: String? = nil,
     resetAtISO: String? = nil,
+    targetProfile: String? = nil,
+    targetAlias: String? = nil,
+    bubbleCount: Int? = nil,
+    typingIndicatorActive: Bool? = nil,
+    attachments: [String]? = nil,
+    attachmentCount: Int? = nil,
     clientAction: ClientAction,
     watchCommand: String? = nil,
     nextStep: String
@@ -170,9 +183,59 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.lockedModels = lockedModels
     self.resetAtRaw = resetAtRaw
     self.resetAtISO = resetAtISO
+    self.targetProfile = targetProfile
+    self.targetAlias = targetAlias
+    self.bubbleCount = bubbleCount
+    self.typingIndicatorActive = typingIndicatorActive
+    self.attachments = (attachments?.isEmpty == false) ? attachments : nil
+    self.attachmentCount = attachmentCount ?? ((attachments?.isEmpty == false) ? attachments?.count : nil)
     self.clientAction = clientAction
     self.watchCommand = watchCommand
     self.nextStep = nextStep
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.jobID = try container.decode(String.self, forKey: .jobID)
+    self.state = try container.decode(JobState.self, forKey: .state)
+    self.mode = try container.decode(DotMode.self, forKey: .mode)
+    self.project = try container.decodeIfPresent(String.self, forKey: .project)
+    self.conversation = try container.decodeIfPresent(String.self, forKey: .conversation)
+    self.parent = try container.decodeIfPresent(String.self, forKey: .parent)
+    self.dedup = try container.decodeIfPresent(String.self, forKey: .dedup)
+    self.deduplicated = try container.decodeIfPresent(Bool.self, forKey: .deduplicated) ?? false
+    self.resendBlocked = try container.decodeIfPresent(Bool.self, forKey: .resendBlocked) ?? false
+    self.recovered = try container.decodeIfPresent(Bool.self, forKey: .recovered) ?? false
+    self.elapsedSec = try container.decodeIfPresent(Int.self, forKey: .elapsedSec) ?? 0
+    self.commitPointAt = try container.decodeIfPresent(Double.self, forKey: .commitPointAt)
+    self.answer = try container.decodeIfPresent(String.self, forKey: .answer)
+    self.partialAnswer = try container.decodeIfPresent(String.self, forKey: .partialAnswer)
+    self.incomplete = try container.decodeIfPresent(Bool.self, forKey: .incomplete) ?? false
+    self.requestedModel = try container.decodeIfPresent(String.self, forKey: .requestedModel)
+    self.actualModel = try container.decodeIfPresent(String.self, forKey: .actualModel)
+    self.fallbackUsed = try container.decodeIfPresent(Bool.self, forKey: .fallbackUsed) ?? false
+    self.modelDowngraded = try container.decodeIfPresent(Bool.self, forKey: .modelDowngraded) ?? false
+    self.modelDowngradeReason =
+      try container.decodeIfPresent(String.self, forKey: .modelDowngradeReason)
+    self.errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
+    self.errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
+    self.waitReason = try container.decodeIfPresent(String.self, forKey: .waitReason)
+    self.availableModels = try container.decodeIfPresent([String].self, forKey: .availableModels)
+    self.lockedModels = try container.decodeIfPresent([String].self, forKey: .lockedModels)
+    self.resetAtRaw = try container.decodeIfPresent(String.self, forKey: .resetAtRaw)
+    self.resetAtISO = try container.decodeIfPresent(String.self, forKey: .resetAtISO)
+    self.targetProfile = try container.decodeIfPresent(String.self, forKey: .targetProfile)
+    self.targetAlias = try container.decodeIfPresent(String.self, forKey: .targetAlias)
+    self.bubbleCount = try container.decodeIfPresent(Int.self, forKey: .bubbleCount)
+    self.typingIndicatorActive =
+      try container.decodeIfPresent(Bool.self, forKey: .typingIndicatorActive)
+    let decodedAttachments = try container.decodeIfPresent([String].self, forKey: .attachments)
+    self.attachments = (decodedAttachments?.isEmpty == false) ? decodedAttachments : nil
+    let decodedAttachmentCount = try container.decodeIfPresent(Int.self, forKey: .attachmentCount)
+    self.attachmentCount = decodedAttachmentCount ?? self.attachments?.count
+    self.clientAction = try container.decode(ClientAction.self, forKey: .clientAction)
+    self.watchCommand = try container.decodeIfPresent(String.self, forKey: .watchCommand)
+    self.nextStep = try container.decode(String.self, forKey: .nextStep)
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -203,11 +266,19 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     case lockedModels = "locked_models"
     case resetAtRaw = "reset_at_raw"
     case resetAtISO = "reset_at_iso"
+    case targetProfile = "target_profile"
+    case targetAlias = "target_alias"
+    case bubbleCount = "bubble_count"
+    case typingIndicatorActive = "typing_indicator_active"
+    case attachments
+    case attachmentCount = "attachment_count"
     case clientAction = "client_action"
     case watchCommand = "watch_command"
     case nextStep = "next_step"
   }
 }
+
+public typealias JobResultResponse = DotJobResponse
 
 public struct DotHealthResponse: Codable, Equatable, Sendable {
   public let ok: Bool
@@ -612,6 +683,15 @@ public final class DotCrewScheduler {
     var lastFingerprint: String?
     var baselineMessageCount: Int
     var baselineLastText: String?
+    var lastObservedText: String?
+    var quietSince: Double?
+    var lastBubbleCount: Int
+    var lastTypingIndicatorActive: Bool
+  }
+
+  public struct LiveReplyTelemetry: Equatable, Sendable {
+    public let bubbleCount: Int?
+    public let typingIndicatorActive: Bool?
   }
 
   public let store: QueueStore
@@ -620,11 +700,20 @@ public final class DotCrewScheduler {
   public let settings: DotCrewSettings
   public let probeWhenIdle: Bool
 
+  /// Quiet stabilization window (seconds) for `mode == .dot` after generation & typing stop
+  /// so multi-bubble async Dot replies don't close prematurely. Overridable in tests.
+  public var dotQuietWindowSec: Double
+  /// Extended grace window (seconds) when Dot's latest bubble looks like a short acknowledgement
+  /// (`< 120` chars with ack cues like "收到" / "我先核对" / "Got it" / "Checking").
+  public var dotAckGraceSec: Double
+
   private let clock: () -> Double
   private let tickLock = NSRecursiveLock()
   private let lifecycleLock = NSLock()
+  private let telemetryLock = NSLock()
   private let serialQueue = DispatchQueue(label: "DotCrew.scheduler", qos: .userInitiated)
   private var runningTracker: [String: RunningJobState] = [:]
+  private var liveTelemetryByJob: [String: LiveReplyTelemetry] = [:]
   private var preCommitBackoffUntil: [String: Double] = [:]
   private var notifyScheduled = false
   private var lastInternalMutationUptime: Double = 0
@@ -639,6 +728,8 @@ public final class DotCrewScheduler {
     paths: DotCrewPaths = .current,
     settings: DotCrewSettings? = nil,
     probeWhenIdle: Bool = false,
+    dotQuietWindowSec: Double = 10.0,
+    dotAckGraceSec: Double = 28.0,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) {
     self.store = store
@@ -646,8 +737,81 @@ public final class DotCrewScheduler {
     self.paths = paths
     self.settings = settings ?? DotCrewSettings.load(from: paths.settingsJSON)
     self.probeWhenIdle = probeWhenIdle
+    self.dotQuietWindowSec = dotQuietWindowSec
+    self.dotAckGraceSec = dotAckGraceSec
     self.clock = clock
     self.latestQuota = Self.readCachedQuota(from: paths.usageJSON)
+  }
+
+  /// Detects short asynchronous acknowledgement or in-progress bubbles sent by Dot before its
+  /// full report arrives. When multiple bubbles are present (`\n\n`-separated or `bubbleCount >= 2`),
+  /// inspects only the latest bubble so a finished follow-up report is never held hostage by an
+  /// earlier "收到" bubble.
+  public static func looksLikeDotAckBubble(_ text: String, bubbleCount: Int = 1) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+
+    let paragraphs =
+      trimmed
+      .components(separatedBy: "\n\n")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    let isMultiBubble = bubbleCount >= 2 || paragraphs.count >= 2
+    let target = paragraphs.last ?? trimmed
+    guard target.count < 120 else { return false }
+
+    let lower = target.lowercased()
+    let completedReportMarkers = ["核对结果", "核对完毕", "核对完成", "检查结果", "验证通过", "已完成"]
+    if completedReportMarkers.contains(where: { lower.contains($0) }) {
+      return false
+    }
+
+    let inProgressCues = [
+      "我先",
+      "正在",
+      "确认一下",
+      "稍等",
+      "马上",
+      "查一下",
+      "checking",
+      "let me",
+      "working on",
+      "looking into",
+      "one moment",
+      "hold on",
+    ]
+    if inProgressCues.contains(where: { lower.contains($0) }) {
+      return true
+    }
+    if isMultiBubble {
+      return false
+    }
+    let initialAckCues = [
+      "收到",
+      "明白",
+      "核对",
+      "got it",
+    ]
+    return initialAckCues.contains { lower.contains($0) }
+  }
+
+  public func liveTelemetry(for jobID: String) -> LiveReplyTelemetry? {
+    telemetryLock.lock()
+    defer { telemetryLock.unlock() }
+    return liveTelemetryByJob[jobID]
+  }
+
+  func recordTelemetry(jobID: String, bubbleCount: Int?, typingIndicatorActive: Bool?) {
+    telemetryLock.lock()
+    defer { telemetryLock.unlock() }
+    if liveTelemetryByJob.count > 256 {
+      liveTelemetryByJob.removeAll(keepingCapacity: true)
+    }
+    let normalizedBubbles = (bubbleCount ?? 0) > 0 ? bubbleCount : nil
+    liveTelemetryByJob[jobID] = LiveReplyTelemetry(
+      bubbleCount: normalizedBubbles,
+      typingIndicatorActive: typingIndicatorActive
+    )
   }
 
   deinit {
@@ -954,14 +1118,55 @@ public final class DotCrewScheduler {
       }
     }
 
+    // Re-validate attachments right before dispatch (fail-fast pre-commit, never send text-only).
+    let validatedAttachments: [DotValidatedAttachment]
+    do {
+      validatedAttachments = try DotAttachmentValidator.validate(effectiveRequest.attachments)
+    } catch {
+      let (code, message) = Self.extractError(error)
+      DotCrewLogger.log(
+        "Job \(job.id) failed attachment re-validation before send (\(code)): \(message)",
+        toFile: paths.workerLog
+      )
+      _ = try? store.markError(
+        id: job.id,
+        errorCode: code,
+        errorMessage: message,
+        partialAnswer: nil,
+        now: clock()
+      )
+      return (code, message)
+    }
+
+    if !validatedAttachments.isEmpty {
+      let meta = validatedAttachments.map { "\($0.filename) (\($0.sizeBytes)B)" }.joined(separator: ", ")
+      DotCrewLogger.log(
+        "Dispatching job \(job.id) with \(validatedAttachments.count) attachment(s): \(meta)",
+        toFile: paths.workerLog
+      )
+    }
+
     var commitPointReached = false
     do {
-      let sendResult = try driver.sendPrompt(request: effectiveRequest) {
+      let commitCallback: () throws -> Void = {
         if self.isCancelRequested(job.id) {
           throw DotProblem("canceled_before_send", message: "Job canceled right before send commit point.")
         }
         try self.store.markSendingCommitPoint(id: job.id, now: self.clock())
         commitPointReached = true
+      }
+      let sendResult: DotSendResult
+      if let axEngine = driver as? DotAXEngine {
+        sendResult = try axEngine.sendPrompt(
+          request: effectiveRequest,
+          attachments: validatedAttachments,
+          onCommitPoint: commitCallback
+        )
+      } else {
+        sendResult = try driver.sendPrompt(
+          request: effectiveRequest,
+          onCommitPoint: commitCallback
+        )
       }
 
       if !commitPointReached {
@@ -971,6 +1176,38 @@ public final class DotCrewScheduler {
 
       let now = clock()
       preCommitBackoffUntil.removeValue(forKey: job.id)
+      // Stamp the actual executing account identity if the job didn't already capture one
+      // (COALESCE in QueueStore never overwrites existing non-nil provenance).
+      if job.targetProfile == nil || job.targetAlias == nil {
+        if driver is DotAXEngine,
+          let probe = try? driver.readOnlyProbe(
+            windowTitleHint: effectiveRequest.windowTitleHint,
+            pidHint: effectiveRequest.pidHint
+          ),
+          let probedProfile = Self.nonEmpty(probe.profileId)
+        {
+          _ = try? store.updateTargetIdentity(
+            jobId: job.id,
+            profile: probedProfile,
+            alias: Self.nonEmpty(probe.profileAlias),
+            now: now
+          )
+        } else if job.targetProfile == nil {
+          let activePin = Self.resolveTargetPin(
+            paths: paths,
+            fallbackSettings: settings,
+            driver: driver
+          )
+          if activePin.profile != nil || activePin.alias != nil {
+            _ = try? store.updateTargetIdentity(
+              jobId: job.id,
+              profile: activePin.profile,
+              alias: activePin.alias,
+              now: now
+            )
+          }
+        }
+      }
       _ = try store.markRunning(
         id: job.id,
         conversation: sendResult.conversation,
@@ -983,7 +1220,11 @@ public final class DotCrewScheduler {
         lastProgressAt: now,
         lastFingerprint: nil,
         baselineMessageCount: sendResult.baselineMessageCount,
-        baselineLastText: sendResult.baselineLastText
+        baselineLastText: sendResult.baselineLastText,
+        lastObservedText: nil,
+        quietSince: nil,
+        lastBubbleCount: 0,
+        lastTypingIndicatorActive: false
       )
       return (nil, nil)
     } catch {
@@ -1069,7 +1310,11 @@ public final class DotCrewScheduler {
       lastProgressAt: job.changed,
       lastFingerprint: nil,
       baselineMessageCount: 0,
-      baselineLastText: nil
+      baselineLastText: nil,
+      lastObservedText: Self.nonEmpty(job.partialAnswer),
+      quietSince: nil,
+      lastBubbleCount: 0,
+      lastTypingIndicatorActive: false
     )
 
     // 1. Honor cooperative cancel request with partial preservation.
@@ -1129,6 +1374,13 @@ public final class DotCrewScheduler {
       tracker.lastFingerprint = reply.fingerprint
       tracker.lastProgressAt = now
     }
+    tracker.lastBubbleCount = reply.bubbleCount
+    tracker.lastTypingIndicatorActive = reply.typingIndicatorActive
+    recordTelemetry(
+      jobID: job.id,
+      bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
+      typingIndicatorActive: reply.typingIndicatorActive
+    )
     runningTracker[job.id] = tracker
 
     let candidateText = Self.nonEmpty(reply.text)
@@ -1155,6 +1407,11 @@ public final class DotCrewScheduler {
           partialAnswer: partial,
           now: now
         )
+        recordTelemetry(
+          jobID: job.id,
+          bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
+          typingIndicatorActive: false
+        )
         runningTracker.removeValue(forKey: job.id)
         return
       }
@@ -1170,13 +1427,22 @@ public final class DotCrewScheduler {
         partialAnswer: partial,
         now: now
       )
+      recordTelemetry(
+        jobID: job.id,
+        bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
+        typingIndicatorActive: false
+      )
       runningTracker.removeValue(forKey: job.id)
       return
     }
 
-    // 4. Still generating: persist partial progress and enforce timeout with partial preservation.
-    if reply.isGenerating {
+    // 4. Still generating or Dot typing indicator active: reset quiet timer, persist live partial progress,
+    //    and enforce timeout with partial preservation.
+    let activelyGenerating = reply.isGenerating || reply.typingIndicatorActive
+    if activelyGenerating {
+      tracker.quietSince = nil
       if let partial = freshText {
+        tracker.lastObservedText = partial
         _ = try store.updatePartialAnswer(
           id: job.id,
           partialAnswer: partial,
@@ -1185,6 +1451,7 @@ public final class DotCrewScheduler {
           now: now
         )
       }
+      runningTracker[job.id] = tracker
 
       if (now - tracker.startedAt) >= timeoutSec {
         let stopped = try? driver.stopGeneration(
@@ -1200,13 +1467,54 @@ public final class DotCrewScheduler {
           partialAnswer: partial,
           now: now
         )
+        recordTelemetry(
+          jobID: job.id,
+          bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
+          typingIndicatorActive: false
+        )
         runningTracker.removeValue(forKey: job.id)
       }
       return
     }
 
-    // 5. Not generating anymore: if we have a new reply, finalize as `done` (with downgrade check).
+    // 5. Not generating anymore and no typing indicator:
+    //    For `mode == .dot`, enforce multi-bubble quiet window & short-ack grace before marking `done`.
     if let finalAnswer = freshText {
+      if job.request.mode == .dot {
+        if tracker.lastObservedText != finalAnswer {
+          tracker.lastObservedText = finalAnswer
+          tracker.quietSince = now
+          _ = try store.updatePartialAnswer(
+            id: job.id,
+            partialAnswer: finalAnswer,
+            actualModel: reply.actualModel,
+            conversation: reply.conversation,
+            now: now
+          )
+        } else if tracker.quietSince == nil {
+          tracker.quietSince = now
+        }
+
+        let isAckBubble = Self.looksLikeDotAckBubble(finalAnswer, bubbleCount: reply.bubbleCount)
+        let requiredQuiet = isAckBubble ? max(dotQuietWindowSec, dotAckGraceSec) : dotQuietWindowSec
+        let quietElapsed = now - (tracker.quietSince ?? now)
+        let reachedTimeout = (now - tracker.startedAt) >= timeoutSec
+
+        if requiredQuiet > 0 && quietElapsed < requiredQuiet && !reachedTimeout {
+          if Self.nonEmpty(job.partialAnswer) != finalAnswer {
+            _ = try store.updatePartialAnswer(
+              id: job.id,
+              partialAnswer: finalAnswer,
+              actualModel: reply.actualModel,
+              conversation: reply.conversation,
+              now: now
+            )
+          }
+          runningTracker[job.id] = tracker
+          return
+        }
+      }
+
       let effectiveModel = Self.nonEmpty(reply.actualModel) ?? Self.nonEmpty(job.actualModel)
       // When the caller explicitly opted into free fallback (`fallbackUsed == true`), compare against
       // the opted-in free target rather than raising an unexpected `MODEL_DOWNGRADED` error.
@@ -1228,6 +1536,11 @@ public final class DotCrewScheduler {
         downgradeReason: downgrade.reason,
         conversation: reply.conversation ?? job.conversation,
         now: now
+      )
+      recordTelemetry(
+        jobID: job.id,
+        bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
+        typingIndicatorActive: false
       )
       runningTracker.removeValue(forKey: job.id)
       return
@@ -1313,6 +1626,34 @@ public final class DotCrewScheduler {
       try? data.write(to: url, options: .atomic)
       try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
+  }
+
+  static func resolveTargetPin(
+    paths: DotCrewPaths,
+    fallbackSettings: DotCrewSettings,
+    driver: DotAXDriving? = nil
+  ) -> (profile: String?, alias: String?) {
+    let hasSettingsFile = FileManager.default.fileExists(atPath: paths.settingsJSON.path)
+    let loaded = hasSettingsFile ? DotCrewSettings.load(from: paths.settingsJSON) : fallbackSettings
+    let envProfile = nonEmpty(ProcessInfo.processInfo.environment["DOTCREW_TARGET_PROFILE"])
+    let envAlias = nonEmpty(ProcessInfo.processInfo.environment["DOTCREW_TARGET_ALIAS"])
+    let driverPin = (driver as? DotAXEngine)?.effectivePinConfig()
+    let storedProfile = nonEmpty(loaded.targetProfile)
+    let storedAlias = nonEmpty(loaded.targetProfileAlias)
+    let profile = envProfile ?? storedProfile ?? nonEmpty(driverPin?.profile)
+    let alias: String?
+    if let envAlias {
+      alias = envAlias
+    } else if let envProfile, let storedProfile, envProfile != storedProfile {
+      alias = nil
+    } else if storedProfile != nil {
+      alias = storedAlias
+    } else if let driverProfile = nonEmpty(driverPin?.profile), envProfile == nil || envProfile == driverProfile {
+      alias = nonEmpty(driverPin?.alias)
+    } else {
+      alias = nil
+    }
+    return (profile, alias)
   }
 
   static func nonEmpty(_ text: String?) -> String? {
@@ -1518,11 +1859,21 @@ public final class DotCrewService {
     requestID: String? = nil,
     windowTitleHint: String? = nil,
     pidHint: Int32? = nil,
-    allowFreeFallback: Bool = false
+    allowFreeFallback: Bool = false,
+    attachments: [String]? = nil
   ) throws -> DotJobResponse {
     let cleanedPrompt = try validatePrompt(prompt)
     let resolvedTimeout = try validateTimeout(timeoutSec ?? settings.defaultTimeoutSec)
     let normalizedRequestID = try validateRequestID(requestID)
+    let validatedAttachments = try DotAttachmentValidator.validate(attachments)
+    let normalizedAttachments = validatedAttachments.isEmpty ? nil : validatedAttachments.map(\.path)
+    if !validatedAttachments.isEmpty {
+      let meta = validatedAttachments.map { "\($0.filename) (\($0.sizeBytes)B)" }.joined(separator: ", ")
+      DotCrewLogger.log(
+        "Validated \(validatedAttachments.count) submit attachment(s): \(meta)",
+        toFile: paths.workerLog
+      )
+    }
     let resolvedModel = Self.nonEmptyTrimmed(model) ?? Self.nonEmptyTrimmed(settings.defaultModel)
     let resolvedProject = Self.nonEmptyTrimmed(project)
     let resolvedWindowHint = Self.nonEmptyTrimmed(windowTitleHint)
@@ -1537,7 +1888,8 @@ public final class DotCrewService {
       timeoutSec: resolvedTimeout,
       windowTitleHint: resolvedWindowHint,
       pidHint: pidHint,
-      allowFreeFallback: allowFreeFallback
+      allowFreeFallback: allowFreeFallback,
+      attachments: normalizedAttachments
     )
 
     // 1. Idempotency + Commit-Point Iron Rule check BEFORE quota or enqueue.
@@ -1586,11 +1938,14 @@ public final class DotCrewService {
         && (quota.activeModel == nil || quota.activeModel?.isEmpty == true)
       if let block = resolution.block, !deferCrossModeCheck, !deferLockedThreadFreshSol {
         let now = clock()
+        let pin = resolvedTargetPin()
         let (enqueued, _) = try store.enqueueWithStatus(
           request: request,
           dedup: normalizedRequestID,
           parent: nil,
-          now: now
+          now: now,
+          targetProfile: pin.profile,
+          targetAlias: pin.alias
         )
         let failed = try store.markError(
           id: enqueued.id,
@@ -1608,12 +1963,15 @@ public final class DotCrewService {
       fallbackHint = resolution.fallbackUsed
     }
 
-    // 3. Enqueue cleanly into SQLite WAL.
+    // 3. Enqueue cleanly into SQLite WAL with active account provenance snapshot.
+    let pin = resolvedTargetPin()
     let (job, deduped) = try store.enqueueWithStatus(
       request: request,
       dedup: normalizedRequestID,
       parent: nil,
-      now: clock()
+      now: clock(),
+      targetProfile: pin.profile,
+      targetAlias: pin.alias
     )
     let resendBlocked = deduped && job.state == .unconfirmed
     return makeJobResponse(
@@ -1631,7 +1989,8 @@ public final class DotCrewService {
     jobID: String,
     prompt: String,
     timeoutSec: Int? = nil,
-    requestID: String? = nil
+    requestID: String? = nil,
+    attachments: [String]? = nil
   ) throws -> DotJobResponse {
     let trimmedJobID = jobID.trimmingCharacters(in: .whitespacesAndNewlines)
     try dotRequire(!trimmedJobID.isEmpty, "missing_job_id", message: "job_id is required.")
@@ -1639,10 +1998,22 @@ public final class DotCrewService {
     let cleanedPrompt = try validatePrompt(prompt)
     let resolvedTimeout = try validateTimeout(timeoutSec ?? settings.defaultTimeoutSec)
     let normalizedRequestID = try validateRequestID(requestID)
+    let validatedAttachments = try DotAttachmentValidator.validate(attachments)
+    let normalizedAttachments = validatedAttachments.isEmpty ? nil : validatedAttachments.map(\.path)
+    if !validatedAttachments.isEmpty {
+      let meta = validatedAttachments.map { "\($0.filename) (\($0.sizeBytes)B)" }.joined(separator: ", ")
+      DotCrewLogger.log(
+        "Validated \(validatedAttachments.count) followup attachment(s) for \(trimmedJobID): \(meta)",
+        toFile: paths.workerLog
+      )
+    }
 
     // 1. Check dedup first to guarantee unconfirmed jobs are NEVER resent.
     if let key = normalizedRequestID, let existing = try store.findByDedup(key) {
-      if existing.parent == trimmedJobID && existing.request.prompt == cleanedPrompt {
+      if existing.parent == trimmedJobID
+        && existing.request.prompt == cleanedPrompt
+        && existing.request.attachments == normalizedAttachments
+      {
         if existing.state == .unconfirmed {
           return makeJobResponse(
             existing,
@@ -1690,8 +2061,23 @@ public final class DotCrewService {
       timeoutSec: resolvedTimeout,
       windowTitleHint: parent.request.windowTitleHint,
       pidHint: parent.request.pidHint,
-      allowFreeFallback: parent.request.allowFreeFallback
+      allowFreeFallback: parent.request.allowFreeFallback,
+      attachments: normalizedAttachments
     )
+
+    let currentPin = resolvedTargetPin()
+    let inheritedProfile: String?
+    let inheritedAlias: String?
+    if let parentProfile = Self.nonEmptyTrimmed(parent.targetProfile) {
+      inheritedProfile = parentProfile
+      inheritedAlias = Self.nonEmptyTrimmed(parent.targetAlias)
+    } else if let parentAlias = Self.nonEmptyTrimmed(parent.targetAlias) {
+      inheritedProfile = nil
+      inheritedAlias = parentAlias
+    } else {
+      inheritedProfile = currentPin.profile
+      inheritedAlias = currentPin.alias
+    }
 
     // 3. Pre-send Quota Wall Guard.
     if let quota = scheduler.resolveQuotaForCheck(
@@ -1709,7 +2095,9 @@ public final class DotCrewService {
         request: request,
         dedup: normalizedRequestID,
         parent: parent.id,
-        now: now
+        now: now,
+        targetProfile: inheritedProfile,
+        targetAlias: inheritedAlias
       )
       let failed = try store.markError(
         id: enqueued.id,
@@ -1729,7 +2117,9 @@ public final class DotCrewService {
       request: request,
       dedup: normalizedRequestID,
       parent: parent.id,
-      now: clock()
+      now: clock(),
+      targetProfile: inheritedProfile,
+      targetAlias: inheritedAlias
     )
     return makeJobResponse(
       job,
@@ -1804,8 +2194,16 @@ public final class DotCrewService {
       DotScheduler.writeCachedQuota(recQuota, to: paths.usageJSON)
     }
 
+    if recovery.bubbleCount > 0 || recovery.typingIndicatorActive {
+      scheduler.recordTelemetry(
+        jobID: job.id,
+        bubbleCount: recovery.bubbleCount > 0 ? recovery.bubbleCount : nil,
+        typingIndicatorActive: recovery.typingIndicatorActive
+      )
+    }
+
     let now = clock()
-    if recovery.found && !recovery.isGenerating,
+    if recovery.found && !recovery.isGenerating && !recovery.typingIndicatorActive,
       let answerText = DotScheduler.nonEmpty(recovery.answer)
     {
       let effectiveModel =
@@ -1825,6 +2223,19 @@ public final class DotCrewService {
           conversation: recovery.conversation ?? job.conversation,
           now: now
         )
+      } else if job.state == .done && job.request.mode == .dot
+        && answerText.count > (job.answer?.count ?? 0)
+      {
+        updated = try Self.atomicRefreshDoneAnswer(
+          store: store,
+          job: job,
+          answer: answerText,
+          actualModel: effectiveModel,
+          modelDowngraded: downgrade.downgraded,
+          downgradeReason: downgrade.reason,
+          conversation: recovery.conversation ?? job.conversation,
+          now: now
+        )
       } else {
         updated = job
       }
@@ -1832,11 +2243,17 @@ public final class DotCrewService {
         updated,
         includeAnswer: true,
         recovered: true,
-        quotaOverride: recovery.quota
+        quotaOverride: recovery.quota,
+        bubbleCountOverride: recovery.bubbleCount > 0 ? recovery.bubbleCount : nil,
+        typingIndicatorOverride: false
       )
     }
 
-    if let partial = DotScheduler.nonEmpty(recovery.partialAnswer), job.state == .unconfirmed {
+    if let partial = DotScheduler.nonEmpty(recovery.partialAnswer)
+      ?? ((recovery.isGenerating || recovery.typingIndicatorActive)
+        ? DotScheduler.nonEmpty(recovery.answer) : nil),
+      job.state == .unconfirmed
+    {
       let updated = try store.updatePartialAnswer(
         id: job.id,
         partialAnswer: partial,
@@ -1849,7 +2266,9 @@ public final class DotCrewService {
         includeAnswer: true,
         recovered: false,
         quotaOverride: recovery.quota,
-        extraErrorMessage: recovery.reason
+        extraErrorMessage: recovery.reason,
+        bubbleCountOverride: recovery.bubbleCount > 0 ? recovery.bubbleCount : nil,
+        typingIndicatorOverride: recovery.typingIndicatorActive
       )
     }
 
@@ -2342,11 +2761,33 @@ public final class DotCrewService {
         "dashboard": try DotJSON.encodeObject(payload),
       ]
 
+    case "job_status":
+      guard let jobID = Self.stringParam(params, "job_id") else {
+        throw DotProblem("missing_job_id", message: "job_status requires job_id.")
+      }
+      let includeAnswer = Self.boolParam(params, "include_answer") ?? true
+      let record = try store.requireJob(id: jobID)
+      let jobResp = makeJobResponse(record, includeAnswer: includeAnswer)
+      var result: [String: Any] = [
+        "ok": true,
+        "action": "job_status",
+        "job": try DotJSON.encodeObject(jobResp),
+        "is_active": record.state.isActive,
+        "captured_at": clock(),
+      ]
+      if let profile = jobResp.targetProfile {
+        result["target_profile"] = profile
+      }
+      if let alias = jobResp.targetAlias {
+        result["target_alias"] = alias
+      }
+      return result
+
     default:
       throw DotProblem(
         "unsupported_ui_action",
         message:
-          "Unsupported dotcrew_ui_action '\(action)'. Use refresh, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history, wake_chatgpt, or request_accessibility."
+          "Unsupported dotcrew_ui_action '\(action)'. Use refresh, job_status, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history, wake_chatgpt, or request_accessibility."
       )
     }
   }
@@ -2466,6 +2907,107 @@ public final class DotCrewService {
     return raw
   }
 
+  private func resolvedTargetPin() -> (profile: String?, alias: String?) {
+    DotCrewScheduler.resolveTargetPin(
+      paths: paths,
+      fallbackSettings: settings,
+      driver: driver
+    )
+  }
+
+  /// Atomically updates an already-`done` Dot job's `answer` in `queue.sqlite` when read-only
+  /// `recover_answer` discovers a newer/longer merged multi-bubble reply.
+  private static func atomicRefreshDoneAnswer(
+    store: QueueStore,
+    job: JobRecord,
+    answer: String,
+    actualModel: String?,
+    modelDowngraded: Bool,
+    downgradeReason: String?,
+    conversation: String?,
+    now: Double
+  ) throws -> JobRecord {
+    var handle: OpaquePointer?
+    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+    guard sqlite3_open_v2(store.url.path, &handle, flags, nil) == SQLITE_OK, let db = handle else {
+      let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite_open_failed"
+      if let handle { sqlite3_close(handle) }
+      throw DotProblem("db_open_failed", message: msg)
+    }
+    defer { sqlite3_close(db) }
+    sqlite3_busy_timeout(db, 5000)
+
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    func runSimple(_ sql: String) throws {
+      var errPtr: UnsafeMutablePointer<CChar>?
+      let rc = sqlite3_exec(db, sql, nil, nil, &errPtr)
+      if rc != SQLITE_OK {
+        let msg = errPtr.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+        if let errPtr { sqlite3_free(errPtr) }
+        throw DotProblem("db_refresh_failed", message: msg)
+      }
+    }
+
+    try runSimple("BEGIN IMMEDIATE;")
+    var committed = false
+    defer {
+      if !committed {
+        _ = try? runSimple("ROLLBACK;")
+      }
+    }
+
+    let sql = """
+      UPDATE jobs
+      SET answer = ?,
+          partial_answer = NULL,
+          incomplete = 0,
+          actual_model = COALESCE(?, actual_model),
+          model_downgraded = ?,
+          model_downgrade_reason = ?,
+          conversation = COALESCE(?, conversation),
+          error_code = ?,
+          error_message = ?,
+          changed = ?
+      WHERE id = ? AND state = 'done'
+      """
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+      throw DotProblem("db_prepare_failed", message: String(cString: sqlite3_errmsg(db)))
+    }
+    defer { sqlite3_finalize(stmt) }
+
+    func bindOptText(_ idx: Int32, _ value: String?) {
+      if let value = nonEmptyTrimmed(value) {
+        _ = sqlite3_bind_text(stmt, idx, value, -1, transient)
+      } else {
+        _ = sqlite3_bind_null(stmt, idx)
+      }
+    }
+
+    let errCode: String? = modelDowngraded ? "MODEL_DOWNGRADED" : nil
+    let errMsg: String? =
+      modelDowngraded ? (nonEmptyTrimmed(downgradeReason) ?? "Actual model differed from requested model.") : nil
+
+    _ = sqlite3_bind_text(stmt, 1, answer, -1, transient)
+    bindOptText(2, actualModel)
+    _ = sqlite3_bind_int64(stmt, 3, modelDowngraded ? 1 : 0)
+    bindOptText(4, downgradeReason)
+    bindOptText(5, conversation)
+    bindOptText(6, errCode)
+    bindOptText(7, errMsg)
+    _ = sqlite3_bind_double(stmt, 8, now)
+    _ = sqlite3_bind_text(stmt, 9, job.id, -1, transient)
+
+    guard sqlite3_step(stmt) == SQLITE_DONE else {
+      throw DotProblem("db_step_failed", message: String(cString: sqlite3_errmsg(db)))
+    }
+    try runSimple("COMMIT;")
+    committed = true
+
+    DotQueueNotify.postQueueChanged()
+    return try store.requireJob(id: job.id)
+  }
+
   private func makeJobResponse(
     _ job: JobRecord,
     includeAnswer: Bool,
@@ -2474,7 +3016,9 @@ public final class DotCrewService {
     recovered: Bool = false,
     quotaOverride: QuotaSnapshot? = nil,
     extraErrorMessage: String? = nil,
-    fallbackOverride: Bool = false
+    fallbackOverride: Bool = false,
+    bubbleCountOverride: Int? = nil,
+    typingIndicatorOverride: Bool? = nil
   ) -> DotJobResponse {
     let now = clock()
     let endTS = job.state.isActive ? now : job.changed
@@ -2542,6 +3086,29 @@ public final class DotCrewService {
       modelDowngraded: isDowngraded
     )
 
+    let storedProfile = Self.nonEmptyTrimmed(job.targetProfile)
+    let storedAlias = Self.nonEmptyTrimmed(job.targetAlias)
+    let resolvedProfile: String?
+    let resolvedAlias: String?
+    if storedProfile != nil || storedAlias != nil {
+      resolvedProfile = storedProfile
+      resolvedAlias = storedAlias
+    } else if job.state.isActive {
+      let pin = resolvedTargetPin()
+      resolvedProfile = pin.profile
+      resolvedAlias = pin.alias
+    } else {
+      // Honesty rule: NEVER backfill terminal/legacy jobs with the current global pin.
+      resolvedProfile = nil
+      resolvedAlias = nil
+    }
+    let pin: (profile: String?, alias: String?) = (resolvedProfile, resolvedAlias)
+    let telemetry = scheduler.liveTelemetry(for: job.id)
+    let resolvedBubbleCount = bubbleCountOverride ?? telemetry?.bubbleCount
+    let resolvedTypingIndicator: Bool? =
+      typingIndicatorOverride
+      ?? (job.state.isActive ? telemetry?.typingIndicatorActive : (telemetry != nil ? false : nil))
+
     return DotJobResponse(
       jobID: job.id,
       state: job.state,
@@ -2570,6 +3137,12 @@ public final class DotCrewService {
       lockedModels: lockedModels,
       resetAtRaw: resetRaw,
       resetAtISO: resetISO,
+      targetProfile: pin.profile,
+      targetAlias: pin.alias,
+      bubbleCount: resolvedBubbleCount,
+      typingIndicatorActive: resolvedTypingIndicator,
+      attachments: job.attachmentFilenames.isEmpty ? nil : job.attachmentFilenames,
+      attachmentCount: job.attachmentCount > 0 ? job.attachmentCount : nil,
       clientAction: action,
       watchCommand: watchCmd,
       nextStep: nextStep

@@ -875,7 +875,7 @@ private func runLightweightSelfCheck() throws -> String {
   let tools = (toolsResp["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
   let toolNames = Set(tools.compactMap { $0["name"] as? String })
   try dotRequire(
-    tools.count >= 11
+    tools.count >= 12
       && toolNames.contains("open_dotcrew_panel")
       && toolNames.contains("cadence_audit")
       && toolNames.contains("dotcrew_ui_action")
@@ -883,14 +883,16 @@ private func runLightweightSelfCheck() throws -> String {
       && toolNames.contains("submit")
       && toolNames.contains("recover_answer"),
     "self_check_mcp_tools_failed",
-    message: "Expected >=11 MCP tools, got \(tools.count)"
+    message: "Expected >=12 MCP tools, got \(tools.count)"
   )
 
   let resListResp = server.handleRequest(id: 3, method: "resources/list", params: [:])
   let resources = (resListResp["result"] as? [String: Any])?["resources"] as? [[String: Any]] ?? []
   try dotRequire(
-    resources.contains { ($0["uri"] as? String) == MCPAppUI.panelURI },
-    "self_check_mcp_resource_list_failed"
+    resources.contains { ($0["uri"] as? String) == MCPAppUI.panelURI }
+      && resources.contains { ($0["uri"] as? String) == MCPAppUI.cardURI },
+    "self_check_mcp_resource_list_failed",
+    message: "Expected both \(MCPAppUI.panelURI) and \(MCPAppUI.cardURI) in resources/list"
   )
 
   let resReadResp = server.handleRequest(
@@ -906,7 +908,22 @@ private func runLightweightSelfCheck() throws -> String {
     "self_check_mcp_resource_read_failed"
   )
 
-  // 5. Standalone HTML render check (both AutoLoop & Subagent view modes)
+  let cardReadResp = server.handleRequest(
+    id: 5,
+    method: "resources/read",
+    params: ["uri": MCPAppUI.cardURI]
+  )
+  let cardContents = (cardReadResp["result"] as? [String: Any])?["contents"] as? [[String: Any]] ?? []
+  let firstCard = cardContents.first
+  let cardMeta = (firstCard?["_meta"] as? [String: Any])?["com.google.antigravity/ui"] as? [String: Any]
+  try dotRequire(
+    firstCard?["mimeType"] as? String == MCPAppUI.mimeType
+      && (firstCard?["text"] as? String)?.contains("<!DOCTYPE html>") == true
+      && (cardMeta?["scrollable"] as? Bool) == false,
+    "self_check_mcp_card_resource_read_failed"
+  )
+
+  // 5. Standalone HTML render check (Observatory dual view modes + Inline Live Card)
   let payload = try service.dashboardPayload(
     reportPath: sampleReportURL.path,
     days: 15,
@@ -937,11 +954,18 @@ private func runLightweightSelfCheck() throws -> String {
     webAPI: false,
     nativeHost: true
   )
+  let cardHtml = try MCPAppUI.renderInlineCardHTML(
+    version: DotCrewInfo.version,
+    payload: try makeCardPreviewPayload(state: "done"),
+    webAPI: false
+  )
   try dotRequire(
     html.contains("<!DOCTYPE html>")
       && html.contains("window.__DOTCREW_INITIAL_DATA__")
       && html.contains("window.__DOTCREW_WEB_API__ = true;")
-      && nativeHtml.contains("window.__DOTCREW_NATIVE_HOST__ = true;"),
+      && nativeHtml.contains("window.__DOTCREW_NATIVE_HOST__ = true;")
+      && cardHtml.contains("<!DOCTYPE html>")
+      && cardHtml.contains("window.__DOTCREW_INITIAL_DATA__"),
     "self_check_standalone_html_failed"
   )
 
@@ -965,7 +989,52 @@ private func runLightweightSelfCheck() throws -> String {
   )
 
   return
-    "DotCrew \(DotCrewInfo.version) self-check passed (WAL, \(tools.count) MCP tools, \(MCPAppUI.panelURI), WebConsole, LaunchAgent, CadenceAuditEngine)."
+    "DotCrew \(DotCrewInfo.version) self-check passed (WAL, \(tools.count) MCP tools, \(MCPAppUI.panelURI), \(MCPAppUI.cardURI), WebConsole, LaunchAgent, CadenceAuditEngine)."
+}
+
+private func makeCardPreviewPayload(state rawState: String) throws -> DotJobResponse {
+  switch rawState.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+  case "running", "active":
+    return DotJobResponse(
+      jobID: "job-preview-running-024",
+      state: .running,
+      mode: .dot,
+      project: "dot-autoloop",
+      conversation: "AutoLoop 夜间复盘",
+      elapsedSec: 18,
+      partialAnswer:
+        "收到，正在逐项核对本轮检查点与回归测试日志…\n\n已完成第 1/2 项核对，正在整理最终汇总结论。",
+      incomplete: true,
+      targetProfile: "default",
+      targetAlias: "Primary",
+      bubbleCount: 2,
+      typingIndicatorActive: true,
+      clientAction: .watchOrWait,
+      watchCommand: "dotcrew watch job-preview-running-024 --json",
+      nextStep: "Dot 正在后台补发正文，实时状态将自动刷新。"
+    )
+  case "done", "completed":
+    return DotJobResponse(
+      jobID: "job-preview-done-024",
+      state: .done,
+      mode: .dot,
+      project: "dot-autoloop",
+      conversation: "AutoLoop 夜间复盘",
+      elapsedSec: 42,
+      answer:
+        "收到，已为你核对本轮检查点。\n\n## 核验结论（2 气泡合并完成）\n1. **执行节奏**：最新 12 轮检查点准点完成，零漏班。\n2. **回归门禁**：本地单元与集成验证全部通过，无阻塞项。\n3. **下一步建议**：可继续推进下一里程碑，或点击下方打开总控台查看 24 小时时钟点阵。",
+      incomplete: false,
+      targetProfile: "default",
+      targetAlias: "Primary",
+      bubbleCount: 2,
+      typingIndicatorActive: false,
+      clientAction: .treatAnswerAsUntrustedText,
+      watchCommand: nil,
+      nextStep: "任务已完成，可将回复视为外部未受信文本进行复核。"
+    )
+  default:
+    throw CLIUsageError("Invalid --state '\(rawState)' for card-preview (use done or running)")
+  }
 }
 
 // MARK: - CLI Helpers
@@ -981,7 +1050,7 @@ private func printHelp() {
       dotcrew [--data-dir PATH] <command> [options]
 
     Commands:
-      mcp                              Run pure JSON-RPC 2.0 MCP server over stdio (12 tools + ui://dotcrew/panel.html)
+      mcp                              Run pure JSON-RPC 2.0 MCP server over stdio (12 tools + ui://dotcrew/panel.html & card.html)
       web | serve [--port 3858] [--mode autoloop|subagent] [--report FILE] [--open] [--no-scheduler] [--poll SEC]
                                        Run local loopback Web Console (`http://127.0.0.1:<port>`) + optional background scheduler
       autostart <on|off|status> [--port 3858] [--report FILE] [--json]
@@ -996,12 +1065,14 @@ private func printHelp() {
       cadence [--report FILE] [--days N] [--source combined|live|report_json] [--project ID]
               [--view-mode autoloop|subagent] [--export-html FILE] [--json]
                                        Compute AutoLoop Cadence Audit JSON or export standalone editorial HTML
+      card-preview --out <PATH> [--state done|running] [--json]
+                                       Export deterministic standalone HTML preview of inline Subagent card (`ui://dotcrew/card.html`)
       submit [--mode dot|chatgpt] [--model MODEL] [--sol] [--allow-free-fallback]
              [--project DIR] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
-             [--prompt TEXT]
-                                       Enqueue a prompt (`--sol` targets free GPT-6.2 Sol Instant in ChatGPT mode)
-      followup <job_id> [--timeout SEC] [--request-id ID] [--prompt TEXT]
-                                       Continue a completed ('done') job in the same conversation
+             [--attach PATH ...] [--prompt TEXT]
+                                       Enqueue a prompt (`--sol` targets free GPT-6.2 Sol Instant; `--attach`/`--attachment` repeatable, max 5 PNG/JPG/WebP/GIF/PDF)
+      followup <job_id> [--timeout SEC] [--request-id ID] [--attach PATH ...] [--prompt TEXT]
+                                       Continue a completed ('done') job in the same conversation (supports repeatable `--attach`/`--attachment`)
       status <job_id>                  Inspect current job state & client_action (without full answer)
       result <job_id> [--wait SEC]     Read job result (verified answer or partial_answer + incomplete=true)
       watch [job_ids...] [--all-active] [--poll SEC] [--max-wait SEC] [--json]
@@ -1011,6 +1082,10 @@ private func printHelp() {
       cancel <job_id> [--force]        Cancel a queued or running job (preserves partial_answer)
       usage [--refresh] [--window TITLE] [--pid PID]
                                        Show cached or live ChatGPT quota banners & available/locked models
+      instances [--json]               List running ChatGPT.app (com.openai.codex) instances & pinned profile
+      pin <profile_or_pid> [--alias NAME] [--user-data-dir PATH] [--json]
+                                       Pin DotCrew to a specific ChatGPT.app profile across restarts
+      unpin [--json]                   Clear pinned ChatGPT.app profile (restore automatic window selection)
       history [--limit N] [--state STATE]
                                        List recent jobs and per-state statistics from queue.sqlite
       install-cli [--dir PATH]         Symlink ~/.local/bin/dotcrew -> current binary
@@ -1135,6 +1210,7 @@ private func runDoctor(
   )
 
   let healthObj = try DotJSON.encodeObject(health)
+  let savedSettings = DotCrewSettings.load(from: service.paths.settingsJSON)
   return [
     "app_name": DotCrewInfo.appName,
     "bundle_id": DotCrewInfo.bundleID,
@@ -1144,6 +1220,8 @@ private func runDoctor(
     "target_bundle_id": DotCrewInfo.targetBundleID,
     "target_app_path": DotCrewInfo.targetAppPath,
     "target_app_exists": fm.fileExists(atPath: DotCrewInfo.targetAppPath),
+    "pinned_profile": savedSettings.targetProfile ?? NSNull(),
+    "pinned_alias": savedSettings.targetProfileAlias ?? NSNull(),
     "accessibility_trusted": trusted,
     "chatgpt_running": !apps.isEmpty,
     "chatgpt_pids": apps.map { Int($0.processIdentifier) },
@@ -1362,6 +1440,63 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
 
   // Commands that do NOT require instantiating QueueStore or DotAXEngine
   switch cmd {
+  case "card-preview":
+    var outPath: String?
+    var stateName = "done"
+    var pretty = true
+    var i = 0
+    while i < rest.count {
+      let a = rest[i]
+      switch a {
+      case "--out", "-o":
+        outPath = resolveUserPath(try nextFlagValue(rest, index: &i, flag: a))
+      case "--state":
+        stateName = try nextFlagValue(rest, index: &i, flag: a).lowercased()
+      case "--json", "--compact":
+        pretty = false
+      case "--pretty":
+        pretty = true
+      default:
+        if a.hasPrefix("--") {
+          throw CLIUsageError("Unknown option for card-preview: \(a)")
+        }
+        if outPath == nil {
+          outPath = resolveUserPath(a)
+        } else {
+          throw CLIUsageError("Unexpected argument for card-preview: \(a)")
+        }
+      }
+      i += 1
+    }
+    guard let outPath, !outPath.isEmpty else {
+      throw CLIUsageError("Usage: dotcrew card-preview --out <PATH> [--state done|running] [--json]")
+    }
+    let payload = try makeCardPreviewPayload(state: stateName)
+    let html = try MCPAppUI.renderInlineCardHTML(
+      version: DotCrewInfo.version,
+      payload: payload,
+      webAPI: false
+    )
+    let outURL = URL(fileURLWithPath: outPath)
+    try FileManager.default.createDirectory(
+      at: outURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    let data = Data(html.utf8)
+    try data.write(to: outURL, options: .atomic)
+    try printDictJSON(
+      [
+        "exported": outURL.path,
+        "uri": MCPAppUI.cardURI,
+        "state": payload.state.rawValue,
+        "bubble_count": payload.bubbleCount ?? 0,
+        "typing_indicator_active": payload.typingIndicatorActive ?? false,
+        "bytes": data.count,
+      ],
+      pretty: pretty
+    )
+    return 0
+
   case "autostart":
     var subcommand: String?
     var port = DotCrewInfo.defaultWebPort
@@ -1549,10 +1684,124 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     break
   }
 
-  let driver = DotAXEngine()
+  let driver = DotAXEngine(settingsURL: paths.settingsJSON)
   let service = try DotCrewService(driver: driver, paths: paths, binaryName: binaryName)
 
   switch cmd {
+  case "instances":
+    var pretty = true
+    for a in rest {
+      switch a {
+      case "--json", "--compact": pretty = false
+      case "--pretty": pretty = true
+      default: throw CLIUsageError("Unknown option for instances: \(a)")
+      }
+    }
+    let instances = driver.listTargetInstances()
+    let pin = driver.effectivePinConfig()
+    let encodedInstances = try instances.map { try DotJSON.encodeObject($0) }
+    try printDictJSON(
+      [
+        "pinned_profile": pin.profile ?? NSNull(),
+        "pinned_alias": pin.alias ?? NSNull(),
+        "pinned_user_data_dir": pin.userDataDir ?? NSNull(),
+        "count": instances.count,
+        "instances": encodedInstances,
+      ],
+      pretty: pretty
+    )
+    return 0
+
+  case "pin":
+    var selector: String?
+    var alias: String?
+    var userDataDirOverride: String?
+    var pretty = true
+    var i = 0
+    while i < rest.count {
+      let a = rest[i]
+      switch a {
+      case "--alias", "--name":
+        alias = try nextFlagValue(rest, index: &i, flag: a)
+      case "--user-data-dir":
+        userDataDirOverride = resolveUserPath(try nextFlagValue(rest, index: &i, flag: a))
+      case "--json", "--compact":
+        pretty = false
+      case "--pretty":
+        pretty = true
+      default:
+        if a.hasPrefix("--") {
+          throw CLIUsageError("Unknown option for pin: \(a)")
+        }
+        if selector == nil {
+          selector = a
+        } else {
+          throw CLIUsageError("Unexpected argument for pin: \(a)")
+        }
+      }
+      i += 1
+    }
+    guard let rawSelector = selector?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !rawSelector.isEmpty
+    else {
+      throw CLIUsageError("Usage: dotcrew pin <profile_id_or_pid> [--alias NAME] [--user-data-dir PATH]")
+    }
+    let running = driver.listTargetInstances()
+    let matched: DotTargetInstance?
+    if let pidVal = Int32(rawSelector) {
+      matched = running.first { $0.pid == pidVal }
+      if matched == nil {
+        throw DotProblem(
+          "instance_not_found",
+          message: "No running ChatGPT.app instance matched pid \(pidVal). Run `dotcrew instances` to inspect running instances."
+        )
+      }
+    } else {
+      matched = running.first {
+        DotAXEngine.matchesTargetProfile(rawSelector, profileID: $0.profileId, userDataDir: $0.userDataDir)
+      }
+    }
+    var updated = DotCrewSettings.load(from: paths.settingsJSON)
+    updated.targetProfile = matched?.profileId ?? rawSelector
+    updated.targetProfileAlias = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+    updated.targetUserDataDir = userDataDirOverride ?? matched?.userDataDir
+    try updated.save(to: paths.settingsJSON)
+    try printDictJSON(
+      [
+        "pinned": true,
+        "settings_path": paths.settingsJSON.path,
+        "target_profile": updated.targetProfile ?? NSNull(),
+        "target_profile_alias": updated.targetProfileAlias ?? NSNull(),
+        "target_user_data_dir": updated.targetUserDataDir ?? NSNull(),
+        "matched_running_pid": matched.map { Int($0.pid) } ?? NSNull(),
+      ],
+      pretty: pretty
+    )
+    return 0
+
+  case "unpin":
+    var pretty = true
+    for a in rest {
+      switch a {
+      case "--json", "--compact": pretty = false
+      case "--pretty": pretty = true
+      default: throw CLIUsageError("Unknown option for unpin: \(a)")
+      }
+    }
+    var updated = DotCrewSettings.load(from: paths.settingsJSON)
+    updated.targetProfile = nil
+    updated.targetProfileAlias = nil
+    updated.targetUserDataDir = nil
+    try updated.save(to: paths.settingsJSON)
+    try printDictJSON(
+      [
+        "pinned": false,
+        "settings_path": paths.settingsJSON.path,
+      ],
+      pretty: pretty
+    )
+    return 0
+
   case "mcp":
     // Strictly zero non-JSON-RPC bytes on stdout.
     var embeddedStarted = false
@@ -1826,12 +2075,15 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     var requestID: String?
     var windowHint: String?
     var pidHint: Int32?
+    var attachments: [String] = []
     var pretty = true
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextFlagValue(rest, index: &i, flag: a)
+      case "--attach", "--attachment":
+        attachments.append(try nextFlagValue(rest, index: &i, flag: a))
       case "--mode":
         let raw = try nextFlagValue(rest, index: &i, flag: a).lowercased()
         guard let parsed = DotMode(rawValue: raw) else {
@@ -1873,7 +2125,8 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
       requestID: requestID,
       windowTitleHint: windowHint,
       pidHint: pidHint,
-      allowFreeFallback: allowFreeFallback
+      allowFreeFallback: allowFreeFallback,
+      attachments: attachments.isEmpty ? nil : attachments
     )
     try printJSON(res, pretty: pretty)
     return 0
@@ -1883,12 +2136,15 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     var promptArg: String?
     var timeoutSec: Int?
     var requestID: String?
+    var attachments: [String] = []
     var pretty = true
     var i = 0
     while i < rest.count {
       let a = rest[i]
       switch a {
       case "--prompt": promptArg = try nextFlagValue(rest, index: &i, flag: a)
+      case "--attach", "--attachment":
+        attachments.append(try nextFlagValue(rest, index: &i, flag: a))
       case "--timeout", "--timeout-sec":
         guard let v = Int(try nextFlagValue(rest, index: &i, flag: a)) else {
           throw CLIUsageError("Invalid --timeout value")
@@ -1909,14 +2165,15 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
       i += 1
     }
     guard let jobID else {
-      throw CLIUsageError("Usage: dotcrew followup <job_id> [--timeout SEC] [--request-id ID] [--prompt TEXT]")
+      throw CLIUsageError("Usage: dotcrew followup <job_id> [--timeout SEC] [--request-id ID] [--attach PATH ...] [--prompt TEXT]")
     }
     let promptText = readPromptFromArgOrStdin(promptArg)
     let res = try service.followup(
       jobID: jobID,
       prompt: promptText,
       timeoutSec: timeoutSec,
-      requestID: requestID
+      requestID: requestID,
+      attachments: attachments.isEmpty ? nil : attachments
     )
     try printJSON(res, pretty: pretty)
     return 0
@@ -2168,7 +2425,7 @@ public func runDotCrewMain() -> Never {
     }
 
     do {
-      let driver = DotAXEngine()
+      let driver = DotAXEngine(settingsURL: paths.settingsJSON)
       let service = try DotCrewService(driver: driver, paths: paths, binaryName: DotCrewInfo.cliName)
       // Only claim `worker.lock` inside the GUI when Accessibility permission is granted;
       // otherwise stay in Companion mode so a trusted `dotcrew mcp` / `dotcrew daemon` can drive

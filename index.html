@@ -153,7 +153,7 @@ nav a:hover{background:var(--hover)}
 <section id="subagent" hidden aria-labelledby="subagentTitle">
 <div class="intro">
 <h1 id="subagentTitle">把本机 ChatGPT 接成 Subagent</h1>
-<p>安装原生 Swift 菜单栏应用 <code>DotCrew.app</code>（macOS 14+），让 Antigravity、Codex、Claude Code 安全反向调用本机 <code>ChatGPT.app</code>，支持免费 <code>GPT-6.2 Sol Instant</code> 快道与 0-Token 本地守望，并可将跨账号里程碑回传给 Dot。</p>
+<p>安装原生 Swift 菜单栏应用 <code>DotCrew.app v0.2.4</code>（macOS 14+），让 Antigravity、Codex、Claude Code 安全反向调用本机 <code>ChatGPT.app</code>：支持最多 5 个本地 PNG/JPEG/WebP/GIF/PDF 附件（<code>--attach</code>）、免费 <code>GPT-6.2 Sol Instant</code> 快道、0-Token 本地守望与逐任务账号来源标记，并可将跨账号里程碑回传给 Dot。</p>
 </div>
 <div>
 <h2 id="compareTitle">两种互补模式</h2>
@@ -168,11 +168,11 @@ nav a:hover{background:var(--hover)}
 <tr>
 <td data-label="模式">Subagent 模式</td>
 <td data-label="驱动方向">AGY / Codex / Claude → DotCrew.app → ChatGPT.app</td>
-<td data-label="核心能力与协同机制">原生 Swift AX + stdio MCP 反向调用本机 ChatGPT.app：免费 GPT-6.2 Sol Instant 快道（<code>--sol</code>）、0-Token <code>watch</code>、<code>unconfirmed</code> 绝不重发与草稿保护；与 AutoLoop 共享 SQLite WAL 并同步在线，可反向回传里程碑给 Dot。</td>
+<td data-label="核心能力与协同机制">原生 Swift AX + stdio MCP 反向调用本机 ChatGPT.app：对话内嵌冷灰暗/亮活卡片 <code>ui://dotcrew/card.html</code> <strong>仅绑定</strong> <code>submit</code> / <code>followup</code>（其余 7 个只读/查询/取消工具返回纯 JSON，不主动调 <code>health_check</code>）；透明 iframe 嵌入、短 ID 一键复制与零抖动原位反馈、刷新同步时间戳；支持最多 5 个本地 PNG/JPEG/WebP/GIF/PDF 附件（≤25 MB、禁符号链接与敏感文件、不静默退回纯文本）；免费 GPT-6.2 Sol Instant 快道（<code>--sol</code>）、0-Token <code>watch</code>、<code>unconfirmed</code> 绝不重发与草稿保护。</td>
 </tr>
 </tbody>
 </table>
-<p class="help">DotCrew.app 顶部切换只改变前台视图焦点，后台 AutoLoop 与 Subagent 双引擎共用同一份 SQLite WAL 并始终同时在线。</p>
+<p class="help">DotCrew.app 顶部切换只改变前台视图焦点，后台 AutoLoop 与 Subagent 双引擎共用同一份 SQLite WAL 并始终同时在线；每条新任务记录真实的 <code>target_profile</code> / <code>target_alias</code>，混账号任务保留在同一队列中展示克制来源标签并支持按账号筛选（旧记录保持未标记）。</p>
 </div>
 <div class="subCols">
 <div>
@@ -191,7 +191,7 @@ nav a:hover{background:var(--hover)}
 <div>
 <div class="row colHead"><h2>免费快道：GPT-6.2 Sol Instant</h2><button type="button" class="quietBtn" id="copySol">复制快道示例</button></div>
 <pre id="solPreview" class="cmd" tabindex="0">dotcrew submit --sol --prompt "汇总本轮改动并列出 3 条验收检查项"</pre>
-<p class="help">高级模型额度受限且无强制订阅墙时，用 <code>--sol</code> 直通免费 <code>GPT-6.2 Sol (Instant)</code>，再以 <code>dotcrew watch &lt;job_id&gt;</code> 0-Token 等待回执。</p>
+<p class="help">高级模型额度受限且无强制订阅墙时，用 <code>--sol</code> 直通免费 <code>GPT-6.2 Sol (Instant)</code>；需附带本地截图或 PDF 时可重复加 <code>--attach</code>（最多 5 个 PNG/JPEG/WebP/GIF/PDF，单文件 ≤25 MB），再以 <code>dotcrew watch &lt;job_id&gt;</code> 0-Token 等待回执。</p>
 <p class="help">将 <code>DotCrew.app</code> 移入 <code>/Applications/</code> 后，运行 <code>/Applications/DotCrew.app/Contents/MacOS/DotCrew install-cli</code> 注册 <code>dotcrew</code> 命令，并按系统提示授予辅助功能权限。</p>
 <p id="solFeedback" class="feedbackLine" role="status"></p>
 </div>
@@ -199,7 +199,8 @@ nav a:hover{background:var(--hover)}
 <div class="doc-links" aria-label="DotCrew.app 下载与文档">
 <a href="https://github.com/Harzva/dot-autoloop/releases" target="_blank" rel="noopener">GitHub Releases 下载 ↗</a>
 <a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/README.md" target="_blank" rel="noopener">DotCrew.app 文档（README）↗</a>
-<a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md" target="_blank" rel="noopener">v0.2.1 真机实测报告 ↗</a>
+<a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.4.md" target="_blank" rel="noopener">v0.2.4 真机实测报告 ↗</a>
+<a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md" target="_blank" rel="noopener">v0.2.1 实测报告 ↗</a>
 </div>
 </section>
 </main>
@@ -292,7 +293,7 @@ const mcpClients = {
   agy: {
     name: 'Antigravity (AGY)',
     cmd: 'agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp',
-    hint: '自动启用 SEP-1865 MCP App 活面板（支持 aux_pane 侧栏与双模切换），也可运行 dotcrew connect agy --write 自动写入。'
+    hint: '自动启用 SEP-1865 MCP App：submit/followup 绑定内嵌活卡片 ui://dotcrew/card.html，open_dotcrew_panel/cadence_audit 打开总控台 ui://dotcrew/panel.html；其余 7 个只读/查询/取消工具返回纯 JSON（不主动调 health_check）。也可运行 dotcrew connect agy --write 自动写入。'
   },
   codex: {
     name: 'Codex CLI',

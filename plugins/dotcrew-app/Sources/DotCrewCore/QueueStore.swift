@@ -152,22 +152,30 @@ public final class QueueStore {
         error_code TEXT,
         error_message TEXT,
         wait_reason TEXT,
-        commit_point_at REAL
+        commit_point_at REAL,
+        target_profile TEXT,
+        target_alias TEXT
       );
       """
     )
-    // Schema v2 migration: seamlessly add `fallback_used` column to existing v0.1/v0.2 DBs.
+    // Schema v2/v3 idempotent migrations for existing queue.sqlite DBs.
     let existingCols = Set(
       (try queryLocked("PRAGMA table_info(jobs);")).compactMap { $0["name"] as? String }
     )
     if !existingCols.contains("fallback_used") {
       try execLocked("ALTER TABLE jobs ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;")
     }
+    if !existingCols.contains("target_profile") {
+      try execLocked("ALTER TABLE jobs ADD COLUMN target_profile TEXT;")
+    }
+    if !existingCols.contains("target_alias") {
+      try execLocked("ALTER TABLE jobs ADD COLUMN target_alias TEXT;")
+    }
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state_changed ON jobs(state, changed);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs(parent);")
-    try execLocked("PRAGMA user_version = 2;")
+    try execLocked("PRAGMA user_version = 3;")
   }
 
   public convenience init(paths: DotCrewPaths = .current) throws {
@@ -238,7 +246,9 @@ public final class QueueStore {
     parent: String? = nil,
     id: String? = nil,
     waitReason: String? = nil,
-    now: Double = Date().timeIntervalSince1970
+    now: Double = Date().timeIntervalSince1970,
+    targetProfile: String? = nil,
+    targetAlias: String? = nil
   ) throws -> JobRecord {
     try enqueueWithStatus(
       request: request,
@@ -246,7 +256,9 @@ public final class QueueStore {
       parent: parent,
       id: id,
       waitReason: waitReason,
-      now: now
+      now: now,
+      targetProfile: targetProfile,
+      targetAlias: targetAlias
     ).job
   }
 
@@ -256,7 +268,9 @@ public final class QueueStore {
     parent: String? = nil,
     id: String? = nil,
     waitReason: String? = nil,
-    now: Double = Date().timeIntervalSince1970
+    now: Double = Date().timeIntervalSince1970,
+    targetProfile: String? = nil,
+    targetAlias: String? = nil
   ) throws -> (job: JobRecord, deduplicated: Bool) {
     let canonicalRequest = try request.canonicalJSON()
     let normalizedDedup = Self.nonEmptyTrimmed(dedup)
@@ -264,6 +278,8 @@ public final class QueueStore {
     let requestedModel = Self.nonEmptyTrimmed(request.model)
     let initialConversation = Self.nonEmptyTrimmed(request.conversation)
     let initialWaitReason = Self.nonEmptyTrimmed(waitReason)
+    let normalizedProfile = Self.nonEmptyTrimmed(targetProfile)
+    let normalizedAlias = Self.nonEmptyTrimmed(targetAlias)
     let jobID = Self.nonEmptyTrimmed(id) ?? UUID().uuidString.lowercased()
 
     let result: (job: JobRecord, deduplicated: Bool) = try withImmediateTransaction {
@@ -287,8 +303,8 @@ public final class QueueStore {
           id, created, changed, state, request_json, conversation, parent, dedup,
           answer, partial_answer, incomplete, requested_model, actual_model,
           fallback_used, model_downgraded, model_downgrade_reason, error_code, error_message,
-          wait_reason, commit_point_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL, ?, NULL)
+          wait_reason, commit_point_at, target_profile, target_alias
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL, ?, NULL, ?, ?)
         """,
         [
           .text(jobID),
@@ -301,6 +317,8 @@ public final class QueueStore {
           Self.sqlText(normalizedDedup),
           Self.sqlText(requestedModel),
           Self.sqlText(initialWaitReason),
+          Self.sqlText(normalizedProfile),
+          Self.sqlText(normalizedAlias),
         ]
       )
       guard let createdRow = try queryLocked("SELECT * FROM jobs WHERE id = ? LIMIT 1", [.text(jobID)]).first else {
@@ -671,6 +689,42 @@ public final class QueueStore {
       return try requireJobLocked(id: id)
     }
     DotQueueNotify.postQueueChanged()
+    return updated
+  }
+
+  /// Stamps the actual target account provenance (`target_profile` / `target_alias`) onto a job.
+  /// Passing `nil` (or empty/whitespace) preserves any previously recorded non-nil value.
+  @discardableResult
+  public func updateTargetIdentity(
+    jobId: String,
+    profile: String?,
+    alias: String?,
+    now: Double = Date().timeIntervalSince1970
+  ) throws -> JobRecord {
+    let normProfile = Self.nonEmptyTrimmed(profile)
+    let normAlias = Self.nonEmptyTrimmed(alias)
+    let (updated, changed): (JobRecord, Bool) = try withImmediateTransaction {
+      let current = try requireJobLocked(id: jobId)
+      let nextProfile = normProfile ?? current.targetProfile
+      let nextAlias = normAlias ?? current.targetAlias
+      guard nextProfile != current.targetProfile || nextAlias != current.targetAlias else {
+        return (current, false)
+      }
+      try execLocked(
+        """
+        UPDATE jobs
+        SET target_profile = COALESCE(?, target_profile),
+            target_alias = COALESCE(?, target_alias),
+            changed = ?
+        WHERE id = ?
+        """,
+        [Self.sqlText(normProfile), Self.sqlText(normAlias), .double(now), .text(jobId)]
+      )
+      return (try requireJobLocked(id: jobId), true)
+    }
+    if changed {
+      DotQueueNotify.postQueueChanged()
+    }
     return updated
   }
 
@@ -1105,7 +1159,9 @@ public final class QueueStore {
       errorCode: row["error_code"] as? String,
       errorMessage: row["error_message"] as? String,
       waitReason: row["wait_reason"] as? String,
-      commitPointAt: commitPoint
+      commitPointAt: commitPoint,
+      targetProfile: Self.nonEmptyTrimmed(row["target_profile"] as? String),
+      targetAlias: Self.nonEmptyTrimmed(row["target_alias"] as? String)
     )
   }
 

@@ -1,6 +1,9 @@
 import ApplicationServices
+import Carbon.HIToolbox
 import Cocoa
+import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 // MARK: - Main-Thread & Timing Helpers
 
@@ -309,6 +312,41 @@ private struct DotMessageTurn {
   let isUser: Bool
   let text: String
   let copyButton: AXUIElement?
+  let deliveryFailed: Bool
+
+  init(
+    sender: String,
+    isUser: Bool,
+    text: String,
+    copyButton: AXUIElement?,
+    deliveryFailed: Bool = false
+  ) {
+    self.sender = sender
+    self.isUser = isUser
+    self.text = text
+    self.copyButton = copyButton
+    self.deliveryFailed = deliveryFailed
+  }
+}
+
+private struct ComposerAttachmentSnapshot: Equatable {
+  let count: Int
+  let isUploading: Bool
+  let matchedFilenames: Set<String>
+  let attachButtonFound: Bool
+  let labels: [String]
+
+  static let empty = ComposerAttachmentSnapshot(
+    count: 0,
+    isUploading: false,
+    matchedFilenames: [],
+    attachButtonFound: false,
+    labels: []
+  )
+
+  var hasExistingAttachment: Bool {
+    count > 0 || isUploading
+  }
 }
 
 private struct ParsedDotScreen {
@@ -324,9 +362,11 @@ private struct ParsedDotScreen {
   let composer: AXUIElement?
   let composerIsProseMirror: Bool
   let composerDraftText: String?
+  let attachments: ComposerAttachmentSnapshot
   let sendButton: AXUIElement?
   let sendButtonEnabled: Bool
   let stopButton: AXUIElement?
+  let typingIndicatorActive: Bool
   let modelPickerButton: AXUIElement?
   let activeModelHint: String?
   let menuItems: [ModelMenuItemInput]
@@ -334,6 +374,10 @@ private struct ParsedDotScreen {
   let errorBanner: String?
   let modalDialogTitle: String?
   let quota: QuotaSnapshot
+
+  var isGenerating: Bool {
+    stopButton != nil || typingIndicatorActive
+  }
 }
 
 // MARK: - DotAXEngine
@@ -342,15 +386,176 @@ public final class DotAXEngine: DotAXDriving {
   public let bundleID: String
   public let userIdleThresholdSec: Double
   public let maxParentHops: Int
+  public let settingsURL: URL
+  public let environmentOverride: [String: String]?
 
   public init(
     bundleID: String = DotCrewInfo.targetBundleID,
     userIdleThresholdSec: Double = 4.0,
-    maxParentHops: Int = 35
+    maxParentHops: Int = 35,
+    settingsURL: URL = DotCrewPaths.settingsJSON,
+    environmentOverride: [String: String]? = nil
   ) {
     self.bundleID = bundleID
     self.userIdleThresholdSec = userIdleThresholdSec
     self.maxParentHops = maxParentHops
+    self.settingsURL = settingsURL
+    self.environmentOverride = environmentOverride
+  }
+
+  // MARK: - Multi-Instance Profile Inspection & Pinning Helpers
+
+  public static func processArguments(for pid: pid_t) -> [String] {
+    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+    var size: Int = 0
+    guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+      return []
+    }
+    var buffer = [UInt8](repeating: 0, count: size)
+    let ok = buffer.withUnsafeMutableBytes { rawBuf -> Bool in
+      guard let base = rawBuf.baseAddress else { return false }
+      return sysctl(&mib, UInt32(mib.count), base, &size, nil, 0) == 0
+    }
+    guard ok, size > MemoryLayout<Int32>.size else { return [] }
+
+    let argc =
+      Int(buffer[0])
+      | (Int(buffer[1]) << 8)
+      | (Int(buffer[2]) << 16)
+      | (Int(buffer[3]) << 24)
+    guard argc > 0, argc < 4096 else { return [] }
+
+    var idx = MemoryLayout<Int32>.size
+    // Skip exec_path C-string
+    while idx < size && buffer[idx] != 0 {
+      idx += 1
+    }
+    // Skip trailing NUL padding after exec_path
+    while idx < size && buffer[idx] == 0 {
+      idx += 1
+    }
+
+    var args: [String] = []
+    args.reserveCapacity(min(argc, 32))
+    while idx < size && args.count < argc {
+      let start = idx
+      while idx < size && buffer[idx] != 0 {
+        idx += 1
+      }
+      let slice = buffer[start..<idx]
+      args.append(String(decoding: slice, as: UTF8.self))
+      idx += 1
+    }
+    return args
+  }
+
+  public static func extractProfileInfo(from arguments: [String]) -> (profileID: String, userDataDir: String?) {
+    var rawPath: String?
+    var i = 0
+    while i < arguments.count {
+      let arg = arguments[i]
+      if arg.hasPrefix("--user-data-dir=") {
+        rawPath = String(arg.dropFirst("--user-data-dir=".count))
+        break
+      }
+      if arg == "--user-data-dir", i + 1 < arguments.count {
+        rawPath = arguments[i + 1]
+        break
+      }
+      i += 1
+    }
+    guard let raw = rawPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return ("default", nil)
+    }
+    let normalized = (raw as NSString).standardizingPath
+    let leaf = URL(fileURLWithPath: normalized).lastPathComponent
+    return (leaf.isEmpty ? normalized : leaf, normalized)
+  }
+
+  public static func matchesTargetProfile(
+    _ target: String,
+    profileID: String,
+    userDataDir: String?
+  ) -> Bool {
+    let needle = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !needle.isEmpty else { return true }
+    if profileID.lowercased() == needle {
+      return true
+    }
+    if let dir = userDataDir?.lowercased() {
+      if dir == needle || dir.hasSuffix("/" + needle) || dir.contains(needle) {
+        return true
+      }
+    }
+    return false
+  }
+
+  public func effectivePinConfig() -> (profile: String?, alias: String?, userDataDir: String?) {
+    let env = environmentOverride ?? ProcessInfo.processInfo.environment
+    let settings = DotCrewSettings.load(from: settingsURL)
+    let savedProfile = settings.targetProfile?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let savedAlias = settings.targetProfileAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let savedDir = settings.targetUserDataDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if let envProfile = env["DOTCREW_TARGET_PROFILE"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !envProfile.isEmpty
+    {
+      let matchesSaved = savedProfile.map { $0.lowercased() == envProfile.lowercased() } ?? false
+      let envAlias = env["DOTCREW_TARGET_ALIAS"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let envDir = env["DOTCREW_TARGET_USER_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+      return (
+        envProfile,
+        (envAlias?.isEmpty == false ? envAlias : (matchesSaved ? savedAlias : nil)),
+        (envDir?.isEmpty == false ? envDir : (matchesSaved ? savedDir : nil))
+      )
+    }
+    return (
+      savedProfile?.isEmpty == false ? savedProfile : nil,
+      savedAlias?.isEmpty == false ? savedAlias : nil,
+      savedDir?.isEmpty == false ? savedDir : nil
+    )
+  }
+
+  public func listTargetInstances() -> [DotTargetInstance] {
+    let trusted = AXIsProcessTrusted()
+    let pin = effectivePinConfig()
+    let all = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+      .filter { !$0.isTerminated }
+    var instances: [DotTargetInstance] = []
+    for app in all {
+      let pid = app.processIdentifier
+      let info = Self.extractProfileInfo(from: Self.processArguments(for: pid))
+      var winTitle: String?
+      var isMinimized = false
+      if trusted {
+        let appAX = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appAX, 1.0)
+        if let axWins = axAttr(appAX, kAXWindowsAttribute) as? [AXUIElement], !axWins.isEmpty {
+          let nonMin = axWins.first { axBool($0, kAXMinimizedAttribute) != true }
+          let chosen = nonMin ?? axWins[0]
+          isMinimized = (nonMin == nil)
+          let title = axString(chosen, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+          if !title.isEmpty { winTitle = title }
+        }
+      }
+      let pinned = pin.profile.map {
+        Self.matchesTargetProfile($0, profileID: info.profileID, userDataDir: info.userDataDir)
+      } ?? false
+      instances.append(
+        DotTargetInstance(
+          pid: pid,
+          profileId: info.profileID,
+          userDataDir: info.userDataDir,
+          windowTitle: winTitle,
+          minimized: isMinimized,
+          isPinned: pinned
+        )
+      )
+    }
+    return instances.sorted { lhs, rhs in
+      if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+      return lhs.pid < rhs.pid
+    }
   }
 
   // MARK: - DotAXDriving Protocol Implementation
@@ -373,11 +578,23 @@ public final class DotAXEngine: DotAXDriving {
     }
 
     guard !apps.isEmpty else {
+      let pin = effectivePinConfig()
+      let reason: String
+      if let pidHint {
+        reason = "No running ChatGPT.app (\(bundleID)) process matched pid \(pidHint)"
+      } else if let pinned = pin.profile {
+        let label = pin.alias.map { "\($0) (\(pinned))" } ?? pinned
+        reason = "Pinned ChatGPT.app instance '\(label)' is not running"
+      } else {
+        reason = "ChatGPT.app (\(bundleID)) is not running"
+      }
       return DotProbeSnapshot(
         appRunning: false,
         accessibilityTrusted: true,
+        profileId: pin.profile,
+        profileAlias: pin.alias,
         blockerCode: "chatgpt_not_running",
-        blockerReason: "ChatGPT.app (\(bundleID)) is not running"
+        blockerReason: reason
       )
     }
 
@@ -401,7 +618,7 @@ public final class DotAXEngine: DotAXDriving {
       if let modal = screen.modalDialogTitle, screen.composer == nil {
         return ("modal_blocking", "Modal dialog open in ChatGPT.app: \(modal)")
       }
-      if screen.composer == nil && screen.stopButton == nil {
+      if screen.composer == nil && !screen.isGenerating {
         return ("composer_not_ready", "ChatGPT composer is not visible")
       }
       return (nil, nil)
@@ -413,10 +630,21 @@ public final class DotAXEngine: DotAXDriving {
       return String(msg.text.prefix(240)) + "…"
     }
 
+    let probedInfo = Self.extractProfileInfo(from: Self.processArguments(for: screen.penetrated.pid))
+    let pin = effectivePinConfig()
+    let resolvedAlias: String? = {
+      guard let pinned = pin.profile,
+        Self.matchesTargetProfile(pinned, profileID: probedInfo.profileID, userDataDir: probedInfo.userDataDir)
+      else { return nil }
+      return pin.alias
+    }()
+
     return DotProbeSnapshot(
       appRunning: true,
       accessibilityTrusted: true,
       pid: screen.penetrated.pid,
+      profileId: probedInfo.profileID,
+      profileAlias: resolvedAlias,
       windowTitle: screen.penetrated.windowTitle,
       webAreaReached: true,
       webAreaURL: screen.penetrated.webAreaURL,
@@ -425,7 +653,7 @@ public final class DotAXEngine: DotAXDriving {
       hasSidebar: screen.hasSidebar,
       hasComposer: screen.composer != nil,
       composerDraftText: screen.composerDraftText,
-      isGenerating: screen.stopButton != nil,
+      isGenerating: screen.isGenerating,
       canDrive: drivable,
       blockerCode: blockerCode,
       blockerReason: blockerReason,
@@ -464,16 +692,36 @@ public final class DotAXEngine: DotAXDriving {
 
     let apps = runningTargetApps(pidHint: pidHint)
 
-    // Case A: ChatGPT.app is not running -> silently launch in background without activating.
+    // Case A: ChatGPT.app (or pinned profile instance) is not running -> silently launch in background without activating.
     if apps.isEmpty {
       let appURL = URL(fileURLWithPath: DotCrewInfo.targetAppPath)
       guard FileManager.default.fileExists(atPath: appURL.path) else {
         return false
       }
+      let pin = effectivePinConfig()
+      let launchArgs: [String]
+      let createNewInstance: Bool
+      if pidHint == nil, let pinned = pin.profile, pinned.lowercased() != "default" {
+        guard let dir = pin.userDataDir, !dir.isEmpty else {
+          // Refuse to silently launch the wrong default profile when pinned to a custom profile without a known user-data-dir.
+          return false
+        }
+        launchArgs = ["--user-data-dir=\(dir)"]
+        createNewInstance = true
+      } else {
+        launchArgs = []
+        createNewInstance = false
+      }
       dotOnMain {
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         config.hides = false
+        if !launchArgs.isEmpty {
+          config.arguments = launchArgs
+        }
+        if createNewInstance {
+          config.createsNewApplicationInstance = true
+        }
         NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
       }
 
@@ -569,9 +817,19 @@ public final class DotAXEngine: DotAXDriving {
     request: JobRequest,
     onCommitPoint: () throws -> Void
   ) throws -> DotSendResult {
+    let validated = try DotAttachmentValidator.validate(request.attachments)
+    return try sendPrompt(request: request, attachments: validated, onCommitPoint: onCommitPoint)
+  }
+
+  public func sendPrompt(
+    request: JobRequest,
+    attachments: [DotValidatedAttachment],
+    onCommitPoint: () throws -> Void
+  ) throws -> DotSendResult {
     try dotRequire(AXIsProcessTrusted(), "accessibility_required", message: "Accessibility required")
     let trimmedPrompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     try dotRequire(!trimmedPrompt.isEmpty, "prompt_required", message: "Prompt cannot be empty")
+    let attachmentFilenames = Set(attachments.map { $0.filename.lowercased() })
 
     let focusGuard = BackgroundFocusGuard.capture(targetBundleID: bundleID)
     defer { _ = focusGuard.restoreIfTargetStoleFocus() }
@@ -631,7 +889,7 @@ public final class DotAXEngine: DotAXDriving {
 
     // Refuse to interrupt an active generation.
     try dotRequire(
-      screen.stopButton == nil,
+      !screen.isGenerating,
       "busy_or_draft",
       message: "ChatGPT is currently generating a response"
     )
@@ -676,7 +934,7 @@ public final class DotAXEngine: DotAXDriving {
       effectiveModel = resolved
     }
     try dotRequire(
-      screen.stopButton == nil,
+      !screen.isGenerating,
       "busy_or_draft",
       message: "ChatGPT is currently generating a response"
     )
@@ -685,6 +943,19 @@ public final class DotAXEngine: DotAXDriving {
       "draft_present",
       message: "Unsent draft is present in ChatGPT composer"
     )
+    if !attachments.isEmpty {
+      screen = try resolveScreen(
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        attachmentFilenames: attachmentFilenames
+      )
+      try dotRequire(
+        !screen.attachments.hasExistingAttachment,
+        "existing_attachment",
+        message:
+          "Existing attachment or active upload is already present in ChatGPT composer; clear it before sending new attachments"
+      )
+    }
 
     // Optional model switch if requested and a model picker is exposed in the UI.
     if let requestedModel = effectiveModel?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -725,34 +996,83 @@ public final class DotAXEngine: DotAXDriving {
     let baselineConversation = screen.activeConversation
     let baselineModel = screen.quota.activeModel
 
-    // Populate composer safely: zero-flash direct AXValue write-first, then verified paste fallback.
-    try populateComposer(
-      pid: screen.penetrated.pid,
-      appAX: screen.penetrated.appAX,
-      composer: composer,
-      sendButtonEnabled: screen.sendButtonEnabled,
-      prompt: request.prompt,
-      windowTitleHint: request.windowTitleHint,
-      pidHint: effectivePidHint,
-      focusGuard: focusGuard
-    )
+    // When attachments are provided, attach and verify composer evidence BEFORE inserting text or sending.
+    // On any failure, throw `attachment_attach_failed` (never silently drop attachments and send text-only).
+    if !attachments.isEmpty {
+      try attachFilesToComposer(
+        attachments: attachments,
+        pid: screen.penetrated.pid,
+        appAX: screen.penetrated.appAX,
+        composer: composer,
+        baselineAttachments: screen.attachments,
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        focusGuard: focusGuard
+      )
+      _ = focusGuard.restoreIfTargetStoleFocus()
+      screen = try resolveScreen(
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        attachmentFilenames: attachmentFilenames
+      )
+      guard let refreshedComposer = screen.composer else {
+        throw DotProblem(
+          "attachment_attach_failed",
+          message: "ChatGPT composer disappeared after attaching files"
+        )
+      }
+      try dotRequire(
+        !screen.attachments.isUploading,
+        "attachment_attach_failed",
+        message: "Attachment upload is still in progress after attach wait window"
+      )
+      try populateComposer(
+        pid: screen.penetrated.pid,
+        appAX: screen.penetrated.appAX,
+        composer: refreshedComposer,
+        sendButtonEnabled: screen.sendButtonEnabled,
+        prompt: request.prompt,
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        focusGuard: focusGuard
+      )
+    } else {
+      // Text-only fast path (unchanged): zero-flash direct AXValue write-first, then verified paste fallback.
+      try populateComposer(
+        pid: screen.penetrated.pid,
+        appAX: screen.penetrated.appAX,
+        composer: composer,
+        sendButtonEnabled: screen.sendButtonEnabled,
+        prompt: request.prompt,
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        focusGuard: focusGuard
+      )
+    }
     _ = focusGuard.restoreIfTargetStoleFocus()
 
-    // Wait briefly for Send button to become enabled.
+    // Wait briefly for Send button to become enabled (and ensure any attachment upload is settled).
+    let readyTimeout: Double = attachments.isEmpty ? 3.5 : 6.0
     let readyScreen: ParsedDotScreen = try dotUntil(
-      timeout: 3.5,
+      timeout: readyTimeout,
       pollInterval: 0.15,
       code: "send_button_not_ready",
       message: "ChatGPT Send button did not become enabled after entering prompt"
     ) {
       let live = try self.resolveScreen(
-        windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
+        windowTitleHint: request.windowTitleHint,
+        pidHint: effectivePidHint,
+        attachmentFilenames: attachmentFilenames
+      )
       if live.quota.upgradeRequired || live.quota.exhausted {
         _ = try self.validateQuotaBeforeSend(
           quota: live.quota,
           requestedModel: effectiveModel,
           allowFreeFallback: request.allowFreeFallback
         )
+      }
+      if !attachments.isEmpty && live.attachments.isUploading {
+        return nil
       }
       if live.sendButton != nil && live.sendButtonEnabled {
         return live
@@ -801,7 +1121,7 @@ public final class DotAXEngine: DotAXDriving {
           let live = try? self.resolveScreen(
             windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
         else { return nil }
-        if live.stopButton != nil { return live }
+        if live.isGenerating { return live }
         if live.messages.count > baselineCount { return live }
         if live.composerDraftText == nil && !live.sendButtonEnabled { return live }
         if live.quota.exhausted || live.quota.upgradeRequired { return live }
@@ -858,25 +1178,29 @@ public final class DotAXEngine: DotAXDriving {
       }
     }
 
-    let isGenerating = screen.stopButton != nil
+    let isGenerating = screen.isGenerating
+    let typingActive = screen.typingIndicatorActive
     let normTarget = normalizePromptForMatch(prompt)
 
-    // Locate the latest user turn matching `prompt`.
-    if !normTarget.isEmpty,
-      let promptIndex = screen.messages.lastIndex(where: { turn in
-        turn.isUser && promptMatches(candidate: turn.text, targetNormalized: normTarget)
-      })
-    {
+    // Locate the latest user turn matching `prompt` (or fallback to last user turn in Dot mode when prompt empty).
+    let matchedIndex: Int? = {
+      if !normTarget.isEmpty {
+        return screen.messages.lastIndex(where: { turn in
+          turn.isUser && promptMatches(candidate: turn.text, targetNormalized: normTarget)
+        })
+      }
+      if screen.mode == .dot {
+        return screen.messages.lastIndex(where: \.isUser)
+      }
+      return nil
+    }()
+
+    if let promptIndex = matchedIndex {
       let afterTurns = screen.messages[(promptIndex + 1)...]
       let assistantTurns = afterTurns.prefix(while: { !$0.isUser })
-      let combinedReply =
-        assistantTurns
-        .map(\.text)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n\n")
+      let merged = Self.mergeDotAssistantBubbles(assistantTurns.map(\.text))
 
-      if !combinedReply.isEmpty {
+      if let combinedReply = merged.text, !combinedReply.isEmpty {
         if isGenerating {
           return DotRecoveryResult(
             found: true,
@@ -886,7 +1210,9 @@ public final class DotAXEngine: DotAXDriving {
             partialAnswer: combinedReply,
             actualModel: screen.quota.activeModel,
             quota: screen.quota,
-            reason: "prompt_found_still_generating"
+            reason: "prompt_found_still_generating",
+            typingIndicatorActive: typingActive,
+            bubbleCount: merged.bubbleCount
           )
         }
         return DotRecoveryResult(
@@ -897,7 +1223,9 @@ public final class DotAXEngine: DotAXDriving {
           partialAnswer: nil,
           actualModel: screen.quota.activeModel,
           quota: screen.quota,
-          reason: "recovered_verified_reply"
+          reason: "recovered_verified_reply",
+          typingIndicatorActive: typingActive,
+          bubbleCount: merged.bubbleCount
         )
       }
 
@@ -909,7 +1237,9 @@ public final class DotAXEngine: DotAXDriving {
         partialAnswer: nil,
         actualModel: screen.quota.activeModel,
         quota: screen.quota,
-        reason: isGenerating ? "prompt_found_waiting_for_tokens" : "prompt_found_no_reply_yet"
+        reason: isGenerating ? "prompt_found_waiting_for_tokens" : "prompt_found_no_reply_yet",
+        typingIndicatorActive: typingActive,
+        bubbleCount: 0
       )
     }
 
@@ -921,7 +1251,9 @@ public final class DotAXEngine: DotAXDriving {
       partialAnswer: nil,
       actualModel: screen.quota.activeModel,
       quota: screen.quota,
-      reason: "prompt_not_found_in_visible_conversation"
+      reason: "prompt_not_found_in_visible_conversation",
+      typingIndicatorActive: typingActive,
+      bubbleCount: 0
     )
   }
 
@@ -942,7 +1274,7 @@ public final class DotAXEngine: DotAXDriving {
         dotNap(0.15)
         if let refreshed = try? resolveScreen(
           windowTitleHint: windowTitleHint, pidHint: pidHint),
-          refreshed.stopButton == nil
+          !refreshed.isGenerating
         {
           return makeReplySnapshot(from: refreshed, requestedConversation: conversation)
         }
@@ -952,6 +1284,233 @@ public final class DotAXEngine: DotAXDriving {
     return makeReplySnapshot(from: latest, requestedConversation: conversation)
   }
 
+  // MARK: - Pure Static Testable Helpers (Typing, Delivery Failure, Multi-Bubble, Model Filter, Code Newlines)
+
+  /// Detects a transient send/delivery failure badge on the latest user message bubble
+  /// (e.g. `未送达` / `消息发送失败` / `Not delivered` / `Failed to send`).
+  /// Callers MUST pass ONLY the latest turn when `messages.last?.isUser == true` so historical
+  /// failed bubbles earlier in a long thread never false-trigger.
+  public static func detectDeliveryFailure(latestUserText: String?) -> String? {
+    guard let raw = latestUserText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+    else { return nil }
+    let lower = raw.lowercased()
+    let failureCues: [String] = [
+      "未送达",
+      "未送達",
+      "消息发送失败",
+      "消息發送失敗",
+      "未发送成功",
+      "未發送成功",
+      "not delivered",
+      "failed to send",
+      "message failed to send",
+    ]
+    if failureCues.contains(where: { lower.contains($0) }) {
+      return "Message delivery failed (未送达 / 消息发送失败)"
+    }
+    return nil
+  }
+
+  /// Detects live Dot / ChatGPT typing or thinking status indicators from non-message UI chrome texts.
+  public static func detectTypingIndicator(in chromeTexts: [String]) -> Bool {
+    let progressiveSignals: [String] = [
+      "正在输入",
+      "正在輸入",
+      "输入中",
+      "輸入中",
+      "正在思考",
+      "思考中",
+      "正在回复",
+      "正在回覆",
+      "正在生成",
+      "正在处理",
+      "正在處理",
+      "is typing",
+      "are typing",
+      "typing…",
+      "typing...",
+      "is thinking",
+      "thinking…",
+      "thinking...",
+      "generating…",
+      "generating...",
+      "responding…",
+      "responding...",
+    ]
+    for raw in chromeTexts {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, trimmed.count <= 120 else { continue }
+      let lower = trimmed.lowercased()
+      if progressiveSignals.contains(where: { lower.contains($0) }) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// Merges consecutive Dot assistant bubbles after the last user turn, trimming, skipping empties,
+  /// deduplicating identical strings in chronological order, and joining with `"\n\n"`.
+  public static func mergeDotAssistantBubbles(_ bubbles: [String]) -> (text: String?, bubbleCount: Int) {
+    var seen: Set<String> = []
+    var unique: [String] = []
+    for raw in bubbles {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      if seen.insert(trimmed).inserted {
+        unique.append(trimmed)
+      }
+    }
+    guard !unique.isEmpty else { return (nil, 0) }
+    return (unique.joined(separator: "\n\n"), unique.count)
+  }
+
+  /// Determines whether an AX button/popup label represents a genuine model picker rather than a
+  /// Dot task-card / activity button (e.g. `"Task · Astra 6.2 AutoLoop"`).
+  public static func isModelPickerButtonLabel(
+    _ label: String,
+    domId: String = "",
+    mode: DotMode? = nil
+  ) -> Bool {
+    let lowerDom = domId.lowercased()
+    let hasExplicitDomID =
+      lowerDom.contains("model-switcher") || lowerDom.contains("model-selector")
+    if hasExplicitDomID {
+      return true
+    }
+
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = trimmed.lowercased()
+    if lower.isEmpty || trimmed.count > 48 {
+      return false
+    }
+    // Reject Dot task cards, activity items, mode switchers, and project menus.
+    if trimmed.contains("·") || trimmed.contains("•") || lower.contains("autoloop")
+      || lower.contains("auto loop") || lower.contains("切换模式") || lower.contains("switch mode")
+      || lower.contains("项目操作") || lower.contains("标记为已完成") || lower.contains("mark as done")
+    {
+      return false
+    }
+
+    let hasExplicitModelWord = lower.contains("模型") || lower.contains("model")
+    if mode == .dot {
+      // Dot mode does not expose an unlabeled persona/task pill as a model picker;
+      // require an explicit model-selector label (or explicit DOM ID handled above).
+      return hasExplicitModelWord
+    }
+
+    if hasExplicitModelWord || lower.hasPrefix("gpt-") {
+      return true
+    }
+    // Whole-word token match so conversation titles like "resolve bug" or task badges
+    // are never mistaken for the model picker button.
+    let tokens = Set(
+      lower.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+    )
+    return !tokens.isDisjoint(with: ["astra", "sol", "terra", "instant", "thinking", "fast"])
+  }
+
+  /// Joins AX text segments collected inside a code block while preserving explicit newline nodes
+  /// and guaranteeing single-line `// ...` comments never merge onto the following code token/line.
+  public static func joinAXCodeLines(_ segments: [String]) -> String {
+    guard !segments.isEmpty else { return "" }
+    let normalized = segments.map {
+      $0.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+    let hasExplicitNewlines = normalized.contains { $0.contains("\n") }
+
+    if hasExplicitNewlines {
+      var out = ""
+      for seg in normalized {
+        guard !seg.isEmpty else { continue }
+        if !out.isEmpty && !out.hasSuffix("\n") && !seg.hasPrefix("\n") {
+          let currentLine = lastLine(of: out)
+          if lineHasActiveSingleLineComment(currentLine)
+            && !isBareCommentPrefix(currentLine)
+            && !(seg.first?.isWhitespace ?? false)
+          {
+            out += "\n"
+          }
+        }
+        out += seg
+      }
+      return trimOuterEmptyLines(out)
+    }
+
+    // No explicit "\n" tokens were exposed by Chromium AX. Decide between standalone code lines
+    // vs inline syntax-highlighted tokens while ALWAYS enforcing a newline after a `//` comment line.
+    let nonEmpty = normalized.filter { !$0.isEmpty }
+    guard !nonEmpty.isEmpty else { return "" }
+
+    let looksInlineTokenized = nonEmpty.contains { seg in
+      let trimmed = seg.trimmingCharacters(in: .whitespaces)
+      if trimmed.isEmpty { return true }
+      // Trailing spaces (e.g. `"const "`, `"return "`) or short operator/delimiter tokens indicate inline spans.
+      if seg.hasSuffix(" ") { return true }
+      if trimmed.count == 1 && ["(", ")", "{", "}", "[", "]", ";", ",", ".", ":", "="].contains(trimmed) {
+        return true
+      }
+      return false
+    }
+
+    if !looksInlineTokenized {
+      return trimOuterEmptyLines(nonEmpty.joined(separator: "\n"))
+    }
+
+    var out = ""
+    for seg in nonEmpty {
+      if !out.isEmpty && !out.hasSuffix("\n") {
+        let currentLine = lastLine(of: out)
+        if lineHasActiveSingleLineComment(currentLine)
+          && !isBareCommentPrefix(currentLine)
+          && !(seg.first?.isWhitespace ?? false)
+        {
+          out += "\n"
+        }
+      }
+      out += seg
+    }
+    return trimOuterEmptyLines(out)
+  }
+
+  private static func lastLine(of text: String) -> String {
+    if let idx = text.lastIndex(of: "\n") {
+      return String(text[text.index(after: idx)...])
+    }
+    return text
+  }
+
+  private static func isBareCommentPrefix(_ line: String) -> Bool {
+    let t = line.trimmingCharacters(in: .whitespaces)
+    return t == "//" || t == "///" || t == "#" || t == "--"
+  }
+
+  private static func lineHasActiveSingleLineComment(_ line: String) -> Bool {
+    var searchStart = line.startIndex
+    while let range = line.range(of: "//", range: searchStart..<line.endIndex) {
+      // Ignore URL schemes like http://, https://, ui://, app://, file://, ws://
+      if range.lowerBound > line.startIndex {
+        let prevIdx = line.index(before: range.lowerBound)
+        if line[prevIdx] == ":" {
+          searchStart = range.upperBound
+          continue
+        }
+      }
+      return true
+    }
+    return false
+  }
+
+  private static func trimOuterEmptyLines(_ text: String) -> String {
+    var lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty {
+      lines.removeFirst()
+    }
+    while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+      lines.removeLast()
+    }
+    return lines.joined(separator: "\n")
+  }
+
   // MARK: - Window Discovery & HitTest -> AXWebArea Penetration
 
   private func runningTargetApps(pidHint: Int32?) -> [NSRunningApplication] {
@@ -959,6 +1518,12 @@ public final class DotAXEngine: DotAXDriving {
       .filter { !$0.isTerminated }
     if let pidHint {
       return all.filter { $0.processIdentifier == pidHint }
+    }
+    if let pinned = effectivePinConfig().profile {
+      return all.filter { app in
+        let info = Self.extractProfileInfo(from: Self.processArguments(for: app.processIdentifier))
+        return Self.matchesTargetProfile(pinned, profileID: info.profileID, userDataDir: info.userDataDir)
+      }
     }
     return all
   }
@@ -1193,7 +1758,8 @@ public final class DotAXEngine: DotAXDriving {
 
   private func resolveScreen(
     windowTitleHint: String?,
-    pidHint: Int32?
+    pidHint: Int32?,
+    attachmentFilenames: Set<String> = []
   ) throws -> ParsedDotScreen {
     try dotRequire(
       AXIsProcessTrusted(),
@@ -1201,12 +1767,21 @@ public final class DotAXEngine: DotAXDriving {
       message: "macOS Accessibility permission is required"
     )
     let apps = runningTargetApps(pidHint: pidHint)
+    let pin = effectivePinConfig()
+    let notRunningMessage: String = {
+      if let pidHint {
+        return "No running ChatGPT.app (\(bundleID)) process matched pid \(pidHint)"
+      }
+      if let pinned = pin.profile {
+        let label = pin.alias.map { "\($0) (\(pinned))" } ?? pinned
+        return "Pinned ChatGPT.app instance '\(label)' is not running"
+      }
+      return "ChatGPT.app (\(bundleID)) is not running"
+    }()
     try dotRequire(
       !apps.isEmpty,
       "chatgpt_not_running",
-      message: pidHint != nil
-        ? "No running ChatGPT.app (\(bundleID)) process matched pid \(pidHint!)"
-        : "ChatGPT.app (\(bundleID)) is not running"
+      message: notRunningMessage
     )
 
     let enumerated = enumerateCandidateWindows(apps: apps, windowTitleHint: windowTitleHint)
@@ -1240,7 +1815,7 @@ public final class DotAXEngine: DotAXDriving {
         sawUnmaterialized = true
       }
       if let penetrated = attempt.penetrated {
-        return parseWebArea(penetrated)
+        return parseWebArea(penetrated, targetAttachmentFilenames: attachmentFilenames)
       }
     }
 
@@ -1258,7 +1833,10 @@ public final class DotAXEngine: DotAXDriving {
 
   // MARK: - Semantic AXWebArea Parsing
 
-  private func parseWebArea(_ penetrated: PenetratedWebArea) -> ParsedDotScreen {
+  private func parseWebArea(
+    _ penetrated: PenetratedWebArea,
+    targetAttachmentFilenames: Set<String> = []
+  ) -> ParsedDotScreen {
     var hasSidebar = false
     var modeSwitcher: AXUIElement?
     var newChatButtons: [(title: String, element: AXUIElement, enabled: Bool)] = []
@@ -1273,6 +1851,7 @@ public final class DotAXEngine: DotAXDriving {
     var sendButtonEnabled = false
     var stopButton: AXUIElement?
     var modelPickerButton: AXUIElement?
+    var modelPickerExplicit = false
     var activeModelHint: String?
     var menuItems: [ModelMenuItemInput] = []
     var chromeTexts: [String] = []
@@ -1298,7 +1877,8 @@ public final class DotAXEngine: DotAXDriving {
       depth: Int,
       inSidebar: Bool,
       inConversation: Bool,
-      inMenu: Bool
+      inMenu: Bool,
+      inDotPanel: Bool
     ) {
       guard visited < maxNodes, depth <= maxDepth else { return }
       visited += 1
@@ -1338,7 +1918,8 @@ public final class DotAXEngine: DotAXDriving {
             depth: depth + 1,
             inSidebar: true,
             inConversation: false,
-            inMenu: inMenu
+            inMenu: inMenu,
+            inDotPanel: false
           )
         }
         return
@@ -1352,6 +1933,11 @@ public final class DotAXEngine: DotAXDriving {
       {
         hasDotControls = true
       }
+      let nowInDotPanel =
+        inDotPanel
+        || lowerLabel.contains("dot 面板") || lowerLabel.contains("dot panel")
+        || lowerLabel == "活动历史记录" || lowerLabel == "activity history"
+
       if modalDialogTitle == nil && subrole == "AXApplicationDialog" {
         let dialogLabel = !label.isEmpty ? label : "dialog"
         modalDialogTitle = dialogLabel
@@ -1388,7 +1974,7 @@ public final class DotAXEngine: DotAXDriving {
 
       if subrole == "AXDocumentArticle" {
         articleElements.append(node)
-        // Do NOT treat chat message bodies as UI chrome/quota banners!
+        // Do NOT treat chat message bodies as UI chrome/quota banners or typing indicators!
         return
       }
 
@@ -1414,27 +2000,36 @@ public final class DotAXEngine: DotAXDriving {
         }
       }
 
-      // 7. Model selector button (e.g. `选择 ChatGPT 模型` wrapping child static text `Instant`)
-      if modelPickerButton == nil && (role == kAXPopUpButtonRole || role == kAXButtonRole)
+      // 7. Model selector button (exclude right-side Dot activity panel & task-card buttons)
+      if modelPickerButton == nil && !nowInDotPanel && !nowInConversation
+        && (role == kAXPopUpButtonRole || role == kAXButtonRole)
         && label != penetrated.windowTitle && label != penetrated.webAreaTitle
         && isModelPickerAnchor(domId: domId, label: label)
       {
         modelPickerButton = node
+        let lowerDom = domId.lowercased()
+        modelPickerExplicit =
+          lowerDom.contains("model-switcher") || lowerDom.contains("model-selector")
+          || lowerLabel.contains("模型") || lowerLabel.contains("model")
         if activeModelHint == nil {
           activeModelHint = extractModelHint(from: node, fallbackLabel: label)
         }
       }
 
-      // 8. UI Chrome texts (paywall buttons, quota banners, error banners outside message bodies)
+      // 8. UI Chrome texts (paywall buttons, quota banners, typing indicators, error banners outside message bodies)
       if role == kAXButtonRole || role == kAXStaticTextRole || role == "AXHeading"
-        || role == "AXLink"
+        || role == "AXLink" || subrole == "AXApplicationStatus" || role == "AXBusyIndicator"
       {
         let val = axString(node, kAXValueAttribute)
-        if !label.isEmpty && (!nowInConversation || QuotaDetector.looksLikeQuotaBanner(label)) {
+        if !label.isEmpty
+          && (!nowInConversation || QuotaDetector.looksLikeQuotaBanner(label)
+            || Self.detectTypingIndicator(in: [label]))
+        {
           recordChromeText(label)
         }
         if !val.isEmpty && val != label
-          && (!nowInConversation || QuotaDetector.looksLikeQuotaBanner(val))
+          && (!nowInConversation || QuotaDetector.looksLikeQuotaBanner(val)
+            || Self.detectTypingIndicator(in: [val]))
         {
           recordChromeText(val)
         }
@@ -1446,12 +2041,20 @@ public final class DotAXEngine: DotAXDriving {
           depth: depth + 1,
           inSidebar: false,
           inConversation: nowInConversation,
-          inMenu: nowInMenu
+          inMenu: nowInMenu,
+          inDotPanel: nowInDotPanel
         )
       }
     }
 
-    walk(penetrated.webArea, depth: 0, inSidebar: false, inConversation: false, inMenu: false)
+    walk(
+      penetrated.webArea,
+      depth: 0,
+      inSidebar: false,
+      inConversation: false,
+      inMenu: false,
+      inDotPanel: false
+    )
 
     // Parse message turns: Dot mode uses `AXDocumentArticle`; ChatGPT mode uses heading-delimited turns inside `对话`/`Conversation`.
     var messages = articleElements.compactMap(parseMessageArticle)
@@ -1463,6 +2066,16 @@ public final class DotAXEngine: DotAXDriving {
     let draftText: String? = composer.flatMap { box in
       extractComposerDraft(box: box, sendButtonEnabled: sendButtonEnabled)
     }
+
+    // Inspect attachment chips/thumbnails/upload indicators scoped strictly to the composer container.
+    let attachments: ComposerAttachmentSnapshot = composer.map { box in
+      inspectComposerAttachments(
+        composer: box,
+        webArea: penetrated.webArea,
+        conversationGroup: conversationGroup,
+        targetFilenames: targetAttachmentFilenames
+      )
+    } ?? .empty
 
     // Determine mode (`dot` vs `chatgpt`).
     let mode: DotMode = {
@@ -1496,6 +2109,18 @@ public final class DotAXEngine: DotAXDriving {
       return .dot
     }()
 
+    // In Dot mode, never let non-explicit buttons or task cards pollute `activeModelHint` / `quota.activeModel`.
+    if mode == .dot && !modelPickerExplicit {
+      modelPickerButton = nil
+      activeModelHint = nil
+    } else if let hint = activeModelHint,
+      !Self.isModelPickerButtonLabel(hint, mode: mode) && !modelPickerExplicit
+    {
+      activeModelHint = nil
+    }
+
+    let typingIndicatorActive = Self.detectTypingIndicator(in: chromeTexts)
+
     let activeConversation: String? = {
       let webTitle = penetrated.webAreaTitle.trimmingCharacters(in: .whitespacesAndNewlines)
       if !webTitle.isEmpty { return webTitle }
@@ -1523,9 +2148,11 @@ public final class DotAXEngine: DotAXDriving {
       composer: composer,
       composerIsProseMirror: composerIsProseMirror,
       composerDraftText: draftText,
+      attachments: attachments,
       sendButton: sendButton,
       sendButtonEnabled: sendButtonEnabled,
       stopButton: stopButton,
+      typingIndicatorActive: typingIndicatorActive,
       modelPickerButton: modelPickerButton,
       activeModelHint: activeModelHint,
       menuItems: menuItems,
@@ -1538,9 +2165,74 @@ public final class DotAXEngine: DotAXDriving {
 
   // MARK: - Message Article Text Extraction
 
+  private func isCodeBlockContainer(
+    role: String,
+    subrole: String,
+    domId: String,
+    classes: [String]
+  ) -> Bool {
+    if role == "AXCode" || subrole == "AXCode" {
+      return true
+    }
+    if domId.lowercased().contains("code-block") || domId.lowercased().contains("codeblock") {
+      return true
+    }
+    for cls in classes {
+      let lower = cls.lowercased()
+      if lower == "hljs" || lower == "code" || lower == "pre"
+        || lower.hasPrefix("language-") || lower.hasPrefix("lang-")
+        || lower == "cm-content" || lower.contains("code-block")
+        || lower.contains("codeblock") || lower.contains("codemirror")
+        || lower.contains("prism") || lower.contains("shiki")
+      {
+        return true
+      }
+    }
+    return false
+  }
+
+  private func extractCodeBlockText(from root: AXUIElement) -> String {
+    var segments: [String] = []
+    var visited = 0
+    func collect(_ node: AXUIElement, depth: Int) {
+      guard visited < 3000, depth <= 18 else { return }
+      visited += 1
+      let role = axString(node, kAXRoleAttribute)
+      if role == kAXButtonRole || role == kAXPopUpButtonRole {
+        return
+      }
+      if role == kAXStaticTextRole {
+        let val = axString(node, kAXValueAttribute)
+        if !val.isEmpty {
+          segments.append(val)
+        }
+        return
+      }
+      let classes = axDOMClassList(node).map { $0.lowercased() }
+      let isCodeLineContainer =
+        depth > 0
+        && (role == kAXRowRole
+          || classes.contains("cm-line")
+          || classes.contains("code-line")
+          || classes.contains("line"))
+      let startCount = segments.count
+      for child in axChildren(node) {
+        collect(child, depth: depth + 1)
+      }
+      if isCodeLineContainer && segments.count > startCount {
+        if let last = segments.last, !last.hasSuffix("\n") {
+          segments.append("\n")
+        }
+      }
+    }
+    collect(root, depth: 0)
+    return Self.joinAXCodeLines(segments)
+  }
+
   private func parseMessageArticle(_ article: AXUIElement) -> DotMessageTurn? {
     var sender = axString(article, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
     var copyButton: AXUIElement?
+    var deliveryFailed = false
     var blocks: [String] = []
     var currentInline: String = ""
 
@@ -1592,19 +2284,49 @@ public final class DotAXEngine: DotAXDriving {
       if role == kAXButtonRole {
         if isCopyButtonLabel(label) {
           copyButton = node
+        } else if Self.detectDeliveryFailure(latestUserText: label) != nil
+          || label.contains("重试发送消息")
+          || label.lowercased().contains("retry sending")
+        {
+          deliveryFailed = true
         }
         return
+      }
+
+      // Preserve code-block newlines & single-line comments cleanly.
+      if depth > 0 && isCodeBlockContainer(
+        role: role, subrole: subrole, domId: domId, classes: axDOMClassList(node))
+      {
+        let codeText = extractCodeBlockText(from: node)
+        if !codeText.isEmpty {
+          flushInline()
+          blocks.append(codeText)
+          return
+        }
       }
 
       if role == kAXStaticTextRole {
         let val = axString(node, kAXValueAttribute)
         let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return }
+        if trimmed.isEmpty {
+          // Preserve explicit newline AXStaticText nodes between syntax/comment spans.
+          if (val.contains("\n") || val.contains("\r")) && !currentInline.isEmpty {
+            flushInline()
+          }
+          return
+        }
         // Skip duplicate sender header text or bare date stamp right at start of article.
         if blocks.isEmpty && currentInline.isEmpty {
           if trimmed == sender || isBareDateStamp(trimmed) {
             return
           }
+        }
+        if !currentInline.isEmpty
+          && Self.lineHasActiveSingleLineComment(Self.lastLine(of: currentInline))
+          && !Self.isBareCommentPrefix(Self.lastLine(of: currentInline))
+          && !(val.first?.isWhitespace ?? false)
+        {
+          flushInline()
         }
         currentInline += val
         return
@@ -1638,7 +2360,8 @@ public final class DotAXEngine: DotAXDriving {
       sender: sender.isEmpty ? (isUser ? "user" : "assistant") : sender,
       isUser: isUser,
       text: body,
-      copyButton: copyButton
+      copyButton: copyButton,
+      deliveryFailed: deliveryFailed
     )
   }
 
@@ -1710,6 +2433,7 @@ public final class DotAXEngine: DotAXDriving {
 
       let role = axString(node, kAXRoleAttribute)
       let subrole = axString(node, kAXSubroleAttribute)
+      let domId = axString(node, "AXDOMIdentifier")
       let title = axString(node, kAXTitleAttribute)
       let desc = axString(node, kAXDescriptionAttribute)
       let label = !title.isEmpty ? title : desc
@@ -1745,11 +2469,30 @@ public final class DotAXEngine: DotAXDriving {
         return
       }
 
+      // Preserve code-block newlines & single-line `//` comment boundaries cleanly.
+      if currentSender != nil && depth > 0
+        && isCodeBlockContainer(
+          role: role, subrole: subrole, domId: domId, classes: axDOMClassList(node))
+      {
+        let codeText = extractCodeBlockText(from: node)
+        if !codeText.isEmpty {
+          flushInline()
+          currentBlocks.append(codeText)
+          return
+        }
+      }
+
       if role == kAXStaticTextRole {
         guard currentSender != nil else { return }
         let val = axString(node, kAXValueAttribute)
         let trimmed = val.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        if trimmed.isEmpty {
+          // Preserve explicit newline AXStaticText nodes between syntax/comment spans.
+          if (val.contains("\n") || val.contains("\r")) && !currentInline.isEmpty {
+            flushInline()
+          }
+          return
+        }
         if isChatGPTDisclaimer(trimmed) || isTurnBoundaryNoiseHeading(trimmed) {
           flushTurn()
           return
@@ -1758,6 +2501,13 @@ public final class DotAXEngine: DotAXDriving {
           && (isUserTurnHeading(trimmed) || isAssistantTurnHeading(trimmed) || isBareDateStamp(trimmed))
         {
           return
+        }
+        if !currentInline.isEmpty
+          && Self.lineHasActiveSingleLineComment(Self.lastLine(of: currentInline))
+          && !Self.isBareCommentPrefix(Self.lastLine(of: currentInline))
+          && !(val.first?.isWhitespace ?? false)
+        {
+          flushInline()
         }
         currentInline += val
         return
@@ -1788,12 +2538,17 @@ public final class DotAXEngine: DotAXDriving {
     from screen: ParsedDotScreen,
     requestedConversation: String?
   ) -> DotReplySnapshot {
-    let isGenerating = screen.stopButton != nil
+    let isGenerating = screen.isGenerating
+    let typingActive = screen.typingIndicatorActive
     let messages = screen.messages
     let conv = screen.activeConversation ?? requestedConversation
 
     // If the most recent turn is from the user, assistant hasn't produced tokens yet.
     if let last = messages.last, last.isUser {
+      let resolvedErrorBanner =
+        screen.errorBanner
+        ?? Self.detectDeliveryFailure(latestUserText: last.text)
+        ?? (last.deliveryFailed ? "Message delivery failed (未送达 / 消息发送失败)" : nil)
       return DotReplySnapshot(
         conversation: conv,
         isGenerating: isGenerating,
@@ -1802,29 +2557,31 @@ public final class DotAXEngine: DotAXDriving {
         messageCount: messages.count,
         actualModel: screen.quota.activeModel,
         quota: screen.quota,
-        errorBanner: screen.errorBanner
+        errorBanner: resolvedErrorBanner,
+        typingIndicatorActive: typingActive,
+        bubbleCount: 0
       )
     }
 
-    // Collect trailing assistant turns after the latest user turn (if a user turn is visible);
+    // Collect and merge ALL trailing consecutive assistant turns after the latest user turn;
     // otherwise return the latest assistant message (e.g. proactive Dot feed).
     let replyText: String?
     let replySender: String?
+    let bubbleCount: Int
     if let lastUserIdx = messages.lastIndex(where: \.isUser) {
       let trailing = messages[(lastUserIdx + 1)...].filter { !$0.isUser && !$0.text.isEmpty }
-      if trailing.isEmpty {
-        replyText = nil
-        replySender = nil
-      } else {
-        replyText = trailing.map(\.text).joined(separator: "\n\n")
-        replySender = trailing.last?.sender
-      }
+      let merged = Self.mergeDotAssistantBubbles(trailing.map(\.text))
+      replyText = merged.text
+      bubbleCount = merged.bubbleCount
+      replySender = merged.bubbleCount > 0 ? trailing.last?.sender : nil
     } else if let lastAssistant = messages.last(where: { !$0.isUser && !$0.text.isEmpty }) {
       replyText = lastAssistant.text
       replySender = lastAssistant.sender
+      bubbleCount = 1
     } else {
       replyText = nil
       replySender = nil
+      bubbleCount = 0
     }
 
     return DotReplySnapshot(
@@ -1835,7 +2592,9 @@ public final class DotAXEngine: DotAXDriving {
       messageCount: messages.count,
       actualModel: screen.quota.activeModel,
       quota: screen.quota,
-      errorBanner: screen.errorBanner
+      errorBanner: screen.errorBanner,
+      typingIndicatorActive: typingActive,
+      bubbleCount: bubbleCount
     )
   }
 
@@ -1972,6 +2731,513 @@ public final class DotAXEngine: DotAXDriving {
     let normExpected = normalizePromptForMatch(expectedPrompt)
     guard !normExpected.isEmpty else { return false }
     return promptMatches(candidate: draft, targetNormalized: normExpected)
+  }
+
+  // MARK: - Composer Attachment Detection & Native Paste Delivery
+
+  public static func isAttachmentRemoveButtonLabel(_ label: String) -> Bool {
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = trimmed.lowercased()
+    guard !lower.isEmpty else { return false }
+    let exactOrContains: [String] = [
+      "移除附件", "删除附件", "移除文件", "删除文件", "移除图片", "删除图片", "移除照片", "删除照片",
+      "取消上传", "remove attachment", "delete attachment", "remove file", "delete file",
+      "remove image", "delete image", "remove photo", "delete photo", "cancel upload",
+    ]
+    if exactOrContains.contains(where: { lower.contains($0) }) {
+      return true
+    }
+    let removePrefixes = ["remove ", "delete ", "移除 ", "移除", "删除 ", "删除"]
+    let fileExtensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"]
+    if removePrefixes.contains(where: { lower.hasPrefix($0) })
+      && fileExtensions.contains(where: { lower.contains($0) })
+    {
+      return true
+    }
+    return false
+  }
+
+  public static func isAttachmentUploadIndicator(role: String, label: String) -> Bool {
+    if role == "AXProgressIndicator" || role == "AXBusyIndicator" {
+      return true
+    }
+    let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !lower.isEmpty, lower.count <= 80 else { return false }
+    let cues = ["正在上传", "上传中", "文件处理中", "uploading", "processing file", "attaching"]
+    return cues.contains(where: { lower.contains($0) })
+  }
+
+  public static func isAttachmentDOMToken(_ token: String) -> Bool {
+    let lower = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !lower.isEmpty else { return false }
+    let cues = [
+      "composer-attachment", "attachment-chip", "attachment-card", "attachment-preview",
+      "file-tile", "image-tile", "uploaded-file", "file-preview", "image-preview",
+    ]
+    return cues.contains(where: { lower.contains($0) })
+  }
+
+  public static func isAttachButtonLabel(_ label: String) -> Bool {
+    let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !lower.isEmpty, lower.count <= 48 else { return false }
+    let cues = [
+      "添加附件", "附加文件", "上传文件", "添加文件", "添加图片", "添加照片",
+      "add attachment", "attach file", "attach", "upload file", "add files",
+      "add photos", "upload image", "add photos & files",
+    ]
+    return cues.contains(where: { lower.contains($0) })
+  }
+
+  public static func hasAttachmentEvidence(
+    baselineCount: Int,
+    currentCount: Int,
+    newlyMatchedFilenames: Int,
+    sawUploadActivity: Bool,
+    isUploading: Bool
+  ) -> Bool {
+    if currentCount > baselineCount { return true }
+    if newlyMatchedFilenames > 0 { return true }
+    if sawUploadActivity && !isUploading { return true }
+    return false
+  }
+
+  public static func primaryPasteboardStrategy(for attachments: [DotValidatedAttachment]) -> String {
+    // Prefer NSURL file URLs for mixed/multi/PDF and single images (preserves filename/bytes/animation).
+    return attachments.isEmpty ? "none" : "file_urls"
+  }
+
+  private func inspectComposerAttachments(
+    composer: AXUIElement,
+    webArea: AXUIElement,
+    conversationGroup: AXUIElement?,
+    targetFilenames: Set<String>
+  ) -> ComposerAttachmentSnapshot {
+    // Walk up a few parent hops from the composer to capture its surrounding form/tray container
+    // WITHOUT crossing into AXWebArea, conversationGroup, app-shell-sidebar, or giant layout roots.
+    var container = composer
+    var current: AXUIElement? = axParent(composer)
+    for _ in 0..<5 {
+      guard let parent = current else { break }
+      if CFEqual(parent, webArea) { break }
+      if let conv = conversationGroup, CFEqual(parent, conv) { break }
+      let domId = axString(parent, "AXDOMIdentifier")
+      if domId == "app-shell-sidebar" { break }
+      if let sz = axSize(parent, kAXSizeAttribute), sz.height > 460 { break }
+      let role = axString(parent, kAXRoleAttribute)
+      let label = (axString(parent, kAXTitleAttribute) + " " + axString(parent, kAXDescriptionAttribute))
+        .lowercased()
+      if role == kAXGroupRole && (label == "对话" || label == "conversation") { break }
+      container = parent
+      current = axParent(parent)
+    }
+
+    var removeButtonCount = 0
+    var chipContainerCount = 0
+    var thumbnailImageCount = 0
+    var isUploading = false
+    var attachButtonFound = false
+    var matchedFilenames: Set<String> = []
+    var labels: [String] = []
+    var visited = 0
+    let maxNodes = 220
+
+    func walk(_ node: AXUIElement, depth: Int, inComposerText: Bool, insideChip: Bool) {
+      guard visited < maxNodes, depth <= 12 else { return }
+      visited += 1
+
+      if CFEqual(node, composer) {
+        return
+      }
+
+      let role = axString(node, kAXRoleAttribute)
+      let subrole = axString(node, kAXSubroleAttribute)
+      if subrole == "AXDocumentArticle" { return }
+
+      let domId = axString(node, "AXDOMIdentifier")
+      let classes = axDOMClassList(node)
+      let title = axString(node, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+      let desc = axString(node, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+      let val = axString(node, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+      let label = !title.isEmpty ? title : desc
+
+      if !label.isEmpty && labels.count < 24 {
+        labels.append(label)
+      }
+
+      if !targetFilenames.isEmpty {
+        let candidates = [title, desc, val]
+        for raw in candidates where !raw.isEmpty {
+          let lower = raw.lowercased()
+          for fname in targetFilenames where lower.contains(fname) {
+            matchedFilenames.insert(fname)
+          }
+        }
+      }
+
+      if Self.isAttachmentUploadIndicator(role: role, label: label)
+        || (!val.isEmpty && Self.isAttachmentUploadIndicator(role: role, label: val))
+      {
+        isUploading = true
+      }
+
+      if role == kAXButtonRole {
+        if Self.isAttachmentRemoveButtonLabel(label) {
+          removeButtonCount += 1
+        } else if Self.isAttachButtonLabel(label) {
+          attachButtonFound = true
+        }
+      }
+
+      var nowInsideChip = insideChip
+      let hasChipToken =
+        Self.isAttachmentDOMToken(domId) || classes.contains(where: { Self.isAttachmentDOMToken($0) })
+      if hasChipToken && !insideChip {
+        chipContainerCount += 1
+        nowInsideChip = true
+      }
+
+      if role == kAXImageRole && !inComposerText {
+        if let sz = axSize(node, kAXSizeAttribute), sz.width >= 32, sz.height >= 32 {
+          thumbnailImageCount += 1
+        }
+      }
+
+      for child in axChildren(node) {
+        walk(child, depth: depth + 1, inComposerText: inComposerText, insideChip: nowInsideChip)
+      }
+    }
+
+    walk(container, depth: 0, inComposerText: false, insideChip: false)
+
+    let effectiveCount = max(
+      removeButtonCount,
+      max(chipContainerCount, max(thumbnailImageCount, matchedFilenames.count))
+    )
+    return ComposerAttachmentSnapshot(
+      count: effectiveCount,
+      isUploading: isUploading,
+      matchedFilenames: matchedFilenames,
+      attachButtonFound: attachButtonFound,
+      labels: labels
+    )
+  }
+
+  private func waitUntilFrontmost(pid: pid_t, timeout: Double = 0.6) -> Bool {
+    let deadline = dotUptime() + timeout
+    while dotUptime() < deadline {
+      let current: pid_t? = dotOnMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+      if current == pid { return true }
+      dotNap(0.05)
+    }
+    return dotOnMain { NSWorkspace.shared.frontmostApplication?.processIdentifier } == pid
+  }
+
+  private func postCommandV(to targetPID: pid_t) -> Bool {
+    // Safety guard: NEVER post a global Cmd+V unless ChatGPT.app is verified frontmost.
+    let isFrontmost: Bool = dotOnMain {
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+    }
+    guard isFrontmost else { return false }
+    guard let source = CGEventSource(stateID: .hidSystemState),
+      let keyDown = CGEvent(
+        keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+      let keyUp = CGEvent(
+        keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+    else {
+      return false
+    }
+    keyDown.flags = .maskCommand
+    keyUp.flags = .maskCommand
+    keyDown.post(tap: .cgSessionEventTap)
+    dotNap(0.04)
+    keyUp.post(tap: .cgSessionEventTap)
+    return true
+  }
+
+  private func writeFileURLsToPasteboard(
+    _ attachments: [DotValidatedAttachment],
+    to pb: NSPasteboard
+  ) -> Int? {
+    let urls = attachments.map { URL(fileURLWithPath: $0.path) as NSURL }
+    return dotOnMain {
+      pb.clearContents()
+      guard pb.writeObjects(urls) else { return nil }
+      return pb.changeCount
+    }
+  }
+
+  private func writeSingleImageToPasteboard(
+    _ attachment: DotValidatedAttachment,
+    to pb: NSPasteboard
+  ) -> Int? {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: attachment.path)),
+      !data.isEmpty
+    else {
+      return nil
+    }
+    let image = NSImage(data: data)
+    let pasteType: NSPasteboard.PasteboardType? = {
+      switch attachment.ext.lowercased() {
+      case "png":
+        return .png
+      case "jpg", "jpeg":
+        return NSPasteboard.PasteboardType(UTType.jpeg.identifier)
+      case "webp":
+        return NSPasteboard.PasteboardType(UTType.webP.identifier)
+      case "gif":
+        return NSPasteboard.PasteboardType(UTType.gif.identifier)
+      default:
+        return nil
+      }
+    }()
+
+    return dotOnMain {
+      pb.clearContents()
+      var wrote = false
+      if let pasteType {
+        wrote = pb.setData(data, forType: pasteType) || wrote
+      }
+      if let tiff = image?.tiffRepresentation {
+        wrote = pb.setData(tiff, forType: .tiff) || wrote
+      }
+      if !wrote, let image {
+        wrote = pb.writeObjects([image])
+      }
+      return wrote ? pb.changeCount : nil
+    }
+  }
+
+  private func triggerPasteForAttachments(
+    pid: pid_t,
+    appAX: AXUIElement,
+    composer: AXUIElement,
+    preferMenuPaste: Bool
+  ) -> Bool {
+    dotOnMain {
+      _ = NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+    guard waitUntilFrontmost(pid: pid, timeout: 0.7) else { return false }
+
+    _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    dotNap(0.08)
+    if axBool(composer, kAXFocusedAttribute) != true {
+      _ = axPress(composer, timeout: 0.5)
+      dotNap(0.08)
+      _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      dotNap(0.06)
+    }
+
+    if preferMenuPaste {
+      if let pasteItem = findEditPasteMenuItem(appAX), axPress(pasteItem, timeout: 1.0) {
+        return true
+      }
+      return postCommandV(to: pid)
+    }
+    if postCommandV(to: pid) {
+      return true
+    }
+    if let pasteItem = findEditPasteMenuItem(appAX), axPress(pasteItem, timeout: 1.0) {
+      return true
+    }
+    return false
+  }
+
+  private func pollForAttachmentEvidence(
+    baseline: ComposerAttachmentSnapshot,
+    targetFilenames: Set<String>,
+    windowTitleHint: String?,
+    pidHint: Int32?,
+    evidenceTimeout: Double = 4.0,
+    uploadSettleTimeout: Double = 12.0
+  ) -> (confirmed: Bool, sawUpload: Bool, lastSnapshot: ComposerAttachmentSnapshot) {
+    let minWaitDeadline = dotUptime() + 0.6
+    let evidenceDeadline = dotUptime() + evidenceTimeout
+    var sawUpload = false
+    var last = baseline
+
+    while dotUptime() < evidenceDeadline {
+      dotNap(0.18)
+      guard
+        let live = try? resolveScreen(
+          windowTitleHint: windowTitleHint,
+          pidHint: pidHint,
+          attachmentFilenames: targetFilenames
+        )
+      else {
+        continue
+      }
+      let snap = live.attachments
+      last = snap
+      if snap.isUploading {
+        sawUpload = true
+      }
+      let newlyMatched = snap.matchedFilenames.subtracting(baseline.matchedFilenames).count
+      let hasEvidence = Self.hasAttachmentEvidence(
+        baselineCount: baseline.count,
+        currentCount: snap.count,
+        newlyMatchedFilenames: newlyMatched,
+        sawUploadActivity: sawUpload,
+        isUploading: snap.isUploading
+      )
+      if hasEvidence && !snap.isUploading && dotUptime() >= minWaitDeadline {
+        return (true, sawUpload, snap)
+      }
+      if snap.isUploading {
+        // Wait for active upload to complete before returning or failing.
+        let uploadDeadline = dotUptime() + uploadSettleTimeout
+        while dotUptime() < uploadDeadline {
+          dotNap(0.25)
+          guard
+            let refreshed = try? resolveScreen(
+              windowTitleHint: windowTitleHint,
+              pidHint: pidHint,
+              attachmentFilenames: targetFilenames
+            )
+          else {
+            continue
+          }
+          last = refreshed.attachments
+          if !refreshed.attachments.isUploading {
+            let finalMatched = refreshed.attachments.matchedFilenames
+              .subtracting(baseline.matchedFilenames).count
+            let settled = Self.hasAttachmentEvidence(
+              baselineCount: baseline.count,
+              currentCount: refreshed.attachments.count,
+              newlyMatchedFilenames: finalMatched,
+              sawUploadActivity: true,
+              isUploading: false
+            )
+            return (settled, true, refreshed.attachments)
+          }
+        }
+        return (false, true, last)
+      }
+    }
+
+    let finalMatched = last.matchedFilenames.subtracting(baseline.matchedFilenames).count
+    let confirmed = Self.hasAttachmentEvidence(
+      baselineCount: baseline.count,
+      currentCount: last.count,
+      newlyMatchedFilenames: finalMatched,
+      sawUploadActivity: sawUpload,
+      isUploading: last.isUploading
+    ) && !last.isUploading
+    return (confirmed, sawUpload, last)
+  }
+
+  private func attachFilesToComposer(
+    attachments: [DotValidatedAttachment],
+    pid: pid_t,
+    appAX: AXUIElement,
+    composer: AXUIElement,
+    baselineAttachments: ComposerAttachmentSnapshot,
+    windowTitleHint: String?,
+    pidHint: Int32?,
+    focusGuard: BackgroundFocusGuard
+  ) throws {
+    try dotRequire(
+      canDriveChatGPTApp(appAX, userIdleThresholdSec: userIdleThresholdSec),
+      "user_interacting",
+      message: "User is actively interacting with ChatGPT.app before attaching files"
+    )
+
+    let targetFilenames = Set(attachments.map { $0.filename.lowercased() })
+    let pb = NSPasteboard.general
+    let snapshot = PasteboardSnapshot.capture(pb)
+    var expectedChangeCount: Int?
+    defer {
+      if let expectedChangeCount {
+        _ = snapshot.restore(ifChangeCountEquals: expectedChangeCount, to: pb)
+      }
+    }
+
+    var attempts = 0
+    var sawUpload = false
+    var lastSnapshot = baselineAttachments
+
+    // Attempt 1: NSURL file URLs on pasteboard + Cmd+V inside BackgroundFocusGuard.
+    if let count = writeFileURLsToPasteboard(attachments, to: pb) {
+      expectedChangeCount = count
+      attempts += 1
+      dotNap(0.10)
+      let triggered = triggerPasteForAttachments(
+        pid: pid, appAX: appAX, composer: composer, preferMenuPaste: false)
+      dotNap(0.25)
+      _ = focusGuard.restoreIfTargetStoleFocus()
+      if triggered {
+        let result = pollForAttachmentEvidence(
+          baseline: baselineAttachments,
+          targetFilenames: targetFilenames,
+          windowTitleHint: windowTitleHint,
+          pidHint: pidHint
+        )
+        sawUpload = sawUpload || result.sawUpload
+        lastSnapshot = result.lastSnapshot
+        if result.confirmed {
+          return
+        }
+      }
+    }
+
+    // Attempt 2 (single retry): image binary/NSImage representation for single image,
+    // or Edit -> Paste menu action for multi-file / PDF attachments.
+    let retryAllowed =
+      !lastSnapshot.isUploading
+      && canDriveChatGPTApp(appAX, userIdleThresholdSec: userIdleThresholdSec)
+    if retryAllowed {
+      let useSingleImageFallback = (attachments.count == 1 && attachments[0].isImage)
+      var readyForRetry = false
+      if useSingleImageFallback, let count = writeSingleImageToPasteboard(attachments[0], to: pb) {
+        expectedChangeCount = count
+        readyForRetry = true
+      } else if let count = writeFileURLsToPasteboard(attachments, to: pb) {
+        expectedChangeCount = count
+        readyForRetry = true
+      }
+
+      if readyForRetry {
+        attempts += 1
+        dotNap(0.10)
+        let triggered = triggerPasteForAttachments(
+          pid: pid,
+          appAX: appAX,
+          composer: composer,
+          preferMenuPaste: !useSingleImageFallback
+        )
+        dotNap(0.25)
+        _ = focusGuard.restoreIfTargetStoleFocus()
+        if triggered {
+          let result = pollForAttachmentEvidence(
+            baseline: baselineAttachments,
+            targetFilenames: targetFilenames,
+            windowTitleHint: windowTitleHint,
+            pidHint: pidHint
+          )
+          sawUpload = sawUpload || result.sawUpload
+          lastSnapshot = result.lastSnapshot
+          if result.confirmed {
+            return
+          }
+        }
+      }
+    }
+
+    throw DotProblem(
+      "attachment_attach_failed",
+      message:
+        "Failed to attach \(attachments.count) file(s) to ChatGPT composer; refusing to send a text-only prompt",
+      details: [
+        "attachment_count": String(attachments.count),
+        "filenames": attachments.map(\.filename).joined(separator: ","),
+        "attempts": String(attempts),
+        "baseline_count": String(baselineAttachments.count),
+        "final_count": String(lastSnapshot.count),
+        "saw_upload_activity": sawUpload ? "true" : "false",
+        "is_uploading": lastSnapshot.isUploading ? "true" : "false",
+        "attach_button_found":
+          (baselineAttachments.attachButtonFound || lastSnapshot.attachButtonFound) ? "true" : "false",
+      ]
+    )
   }
 
   private func populateComposer(
@@ -2300,25 +3566,7 @@ public final class DotAXEngine: DotAXDriving {
   }
 
   private func isModelPickerAnchor(domId: String, label: String) -> Bool {
-    let lowerDom = domId.lowercased()
-    if lowerDom.contains("model-switcher") || lowerDom.contains("model-selector") {
-      return true
-    }
-    let lower = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if lower.isEmpty || lower.contains("切换模式") || lower.contains("switch mode")
-      || lower.contains("项目操作")
-    {
-      return false
-    }
-    if lower.contains("模型") || lower.contains("model") || lower.hasPrefix("gpt-") {
-      return true
-    }
-    // Whole-word token match so conversation titles like "resolve bug" or "SOL_RESCUE_OK"
-    // are never mistaken for the model picker button.
-    let tokens = Set(
-      lower.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-    )
-    return !tokens.isDisjoint(with: ["astra", "sol", "terra", "instant", "thinking", "fast"])
+    Self.isModelPickerButtonLabel(label, domId: domId, mode: nil)
   }
 
   private func extractModelHint(from node: AXUIElement, fallbackLabel: String) -> String? {
@@ -2345,8 +3593,13 @@ public final class DotAXEngine: DotAXDriving {
 
   private func extractModelHint(from label: String) -> String? {
     let cleaned = QuotaDetector.cleanModelDisplayName(label)
-    guard !cleaned.isEmpty else { return nil }
+    guard !cleaned.isEmpty, cleaned.count <= 48 else { return nil }
     let lower = cleaned.lowercased()
+    if cleaned.contains("·") || cleaned.contains("•") || lower.contains("autoloop")
+      || lower.contains("auto loop")
+    {
+      return nil
+    }
     let genericLabels: Set<String> = [
       "模型", "model", "选择模型", "choose model",
       "选择 chatgpt 模型", "choose chatgpt model", "select model", "select chatgpt model",

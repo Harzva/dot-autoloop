@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import DotCrewCore
 
@@ -1024,7 +1025,7 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths)
     let server = DotCrewMCPServer(service: service)
 
-    // 1. initialize -> DotCrew v0.2.3 with tools + resources capabilities
+    // 1. initialize -> DotCrew v0.2.4 with tools + resources capabilities
     let initLine = try XCTUnwrap(
       server.handleLine(
         #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test"}}}"#
@@ -1035,7 +1036,7 @@ final class DotCrewTests: XCTestCase {
     XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-11-25")
     let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
     XCTAssertEqual(serverInfo["name"] as? String, "dotcrew")
-    XCTAssertEqual(serverInfo["version"] as? String, "0.2.3")
+    XCTAssertEqual(serverInfo["version"] as? String, "0.2.4")
     let capabilities = try XCTUnwrap(initResult["capabilities"] as? [String: Any])
     XCTAssertNotNil(capabilities["tools"])
     XCTAssertNotNil(capabilities["resources"])
@@ -1159,6 +1160,8 @@ final class DotCrewTests: XCTestCase {
     XCTAssertEqual(status.structured["state"] as? String, "queued")
     XCTAssertNil(status.structured["answer"])
 
+    service.scheduler.dotQuietWindowSec = 0
+    service.scheduler.dotAckGraceSec = 0
     _ = try service.scheduler.dispatchJob(id: jobID)
     try service.scheduler.pollRunningJobs()
 
@@ -1261,6 +1264,8 @@ final class DotCrewTests: XCTestCase {
     }
 
     let service = DotCrewService(store: store, driver: driver, paths: paths)
+    service.scheduler.dotQuietWindowSec = 0
+    service.scheduler.dotAckGraceSec = 0
     let sub = try service.submit(prompt: "Wait for user idle", requestID: "pre-commit-1")
     let afterDispatch = try service.scheduler.dispatchJob(id: sub.jobID)
 
@@ -1646,7 +1651,7 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
     let server = DotCrewMCPServer(service: service)
 
-    // 1. resources/list advertises ui://dotcrew/panel.html with text/html;profile=mcp-app
+    // 1. resources/list advertises both ui://dotcrew/panel.html and ui://dotcrew/card.html
     let resListLine = try XCTUnwrap(
       server.handleLine(#"{"jsonrpc":"2.0","id":101,"method":"resources/list"}"#)
     )
@@ -1654,9 +1659,11 @@ final class DotCrewTests: XCTestCase {
       (try parseJSONObject(resListLine))["result"] as? [String: Any]
     )
     let resources = try XCTUnwrap(resListResult["resources"] as? [[String: Any]])
-    XCTAssertEqual(resources.count, 1)
-    XCTAssertEqual(resources[0]["uri"] as? String, "ui://dotcrew/panel.html")
-    XCTAssertEqual(resources[0]["mimeType"] as? String, "text/html;profile=mcp-app")
+    XCTAssertEqual(resources.count, 2)
+    let panelRes = try XCTUnwrap(resources.first { ($0["uri"] as? String) == "ui://dotcrew/panel.html" })
+    XCTAssertEqual(panelRes["mimeType"] as? String, "text/html;profile=mcp-app")
+    let cardRes = try XCTUnwrap(resources.first { ($0["uri"] as? String) == "ui://dotcrew/card.html" })
+    XCTAssertEqual(cardRes["mimeType"] as? String, "text/html;profile=mcp-app")
 
     // 2. resources/read returns self-contained HTML with SEP-1865 bridge and zero external scripts
     let resReadLine = try XCTUnwrap(
@@ -1709,7 +1716,7 @@ final class DotCrewTests: XCTestCase {
     // 3. open_dotcrew_panel with empty {} arguments returns full DotCrewDashboardPayload
     let openPanel = try callTool(104, name: "open_dotcrew_panel", arguments: [:])
     XCTAssertFalse(openPanel.isError)
-    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.3")
+    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.4")
     XCTAssertNotNil(openPanel.structured["health"] as? [String: Any])
     XCTAssertNotNil(openPanel.structured["usage"] as? [String: Any])
     let panelCadence = try XCTUnwrap(openPanel.structured["cadence"] as? [String: Any])
@@ -2056,7 +2063,7 @@ final class DotCrewTests: XCTestCase {
     let driver = MockDotAXDriver()
     let service = DotCrewService(store: store, driver: driver, paths: paths)
 
-    XCTAssertEqual(DotCrewInfo.version, "0.2.3")
+    XCTAssertEqual(DotCrewInfo.version, "0.2.4")
     XCTAssertEqual(DotCrewViewMode.autoloop.rawValue, "autoloop")
     XCTAssertEqual(DotCrewViewMode.subagent.rawValue, "subagent")
     XCTAssertEqual(Set(DotCrewViewMode.allCases), [.autoloop, .subagent])
@@ -2066,7 +2073,7 @@ final class DotCrewTests: XCTestCase {
       reportPath: evidenceReportURL().path,
       source: .reportJSON
     )
-    XCTAssertEqual(defaultPayload.version, "0.2.3")
+    XCTAssertEqual(defaultPayload.version, "0.2.4")
     XCTAssertEqual(defaultPayload.viewMode, .autoloop)
 
     // Explicit .subagent round-trips with snake_case "view_mode": "subagent"
@@ -2085,7 +2092,7 @@ final class DotCrewTests: XCTestCase {
 
     let decodedSubagent = try JSONDecoder().decode(DotCrewDashboardPayload.self, from: encodedData)
     XCTAssertEqual(decodedSubagent.viewMode, .subagent)
-    XCTAssertEqual(decodedSubagent.version, "0.2.3")
+    XCTAssertEqual(decodedSubagent.version, "0.2.4")
 
     // Backwards-compatible decode: legacy JSON missing "view_mode" defaults to .autoloop
     var legacyObj = encodedObj
@@ -2146,7 +2153,7 @@ final class DotCrewTests: XCTestCase {
     // 2. open_dotcrew_panel({}) defaults to autoloop
     let openDefault = try callTool(201, name: "open_dotcrew_panel", arguments: [:])
     XCTAssertFalse(openDefault.isError)
-    XCTAssertEqual(openDefault.structured["version"] as? String, "0.2.3")
+    XCTAssertEqual(openDefault.structured["version"] as? String, "0.2.4")
     XCTAssertEqual(openDefault.structured["view_mode"] as? String, "autoloop")
 
     // 3. open_dotcrew_panel(view_mode: "subagent") returns subagent mode
@@ -2212,7 +2219,7 @@ final class DotCrewTests: XCTestCase {
       "Missing window.__DOTCREW_SET_VIEW_MODE__ bridge hook"
     )
     XCTAssertTrue(html.contains("\"view_mode\":\"subagent\""))
-    XCTAssertTrue(html.contains("0.2.3"))
+    XCTAssertTrue(html.contains("0.2.4"))
   }
 
   func testWebConsoleServerLiveEndpointsNativeHostAndCSRFGuard() throws {
@@ -2309,7 +2316,7 @@ final class DotCrewTests: XCTestCase {
       JSONSerialization.jsonObject(with: healthRes.body) as? [String: Any]
     )
     XCTAssertEqual(healthObj["ok"] as? Bool, true)
-    XCTAssertEqual(healthObj["version"] as? String, "0.2.3")
+    XCTAssertEqual(healthObj["version"] as? String, "0.2.4")
     XCTAssertEqual(healthObj["port"] as? Int, Int(port))
 
     // GET /api/dashboard?view_mode=subagent
@@ -2423,7 +2430,7 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
     let server = DotCrewMCPServer(service: service)
 
-    XCTAssertEqual(DotCrewInfo.version, "0.2.3")
+    XCTAssertEqual(DotCrewInfo.version, "0.2.4")
     XCTAssertEqual(DotCrewInfo.launchAgentLabel, "io.github.harzva.dotcrew.web")
 
     // 1. Verify tools/list advertises wake_chatgpt, request_accessibility, and open_settings
@@ -2495,7 +2502,7 @@ final class DotCrewTests: XCTestCase {
       version: DotCrewInfo.version,
       payload: standbyPayload
     )
-    XCTAssertTrue(standbyHTML.contains("0.2.3"))
+    XCTAssertTrue(standbyHTML.contains("0.2.4"))
     XCTAssertTrue(standbyHTML.contains("立即唤醒"))
     XCTAssertTrue(standbyHTML.contains("一键清理历史"))
     XCTAssertTrue(standbyHTML.contains("待机 · 有任务自动唤醒"))
@@ -2578,5 +2585,765 @@ final class DotCrewTests: XCTestCase {
 
     _ = try service.handleUIAction(action: "refresh", params: ["view_mode": "subagent"])
     XCTAssertEqual(probeCalls, 2, "Explicit refresh must always execute a live probe")
+  }
+
+  func testMultiInstanceProfileExtractionMatchingAndPinSettingsPersistence() throws {
+    // 1. --user-data-dir= inline syntax
+    let inlineInfo = DotAXEngine.extractProfileInfo(from: [
+      "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+      "--user-data-dir=/tmp/profiles/prof-alpha",
+    ])
+    XCTAssertEqual(inlineInfo.profileID, "prof-alpha")
+    XCTAssertEqual(inlineInfo.userDataDir, "/tmp/profiles/prof-alpha")
+
+    // 2. --user-data-dir two-token syntax
+    let splitInfo = DotAXEngine.extractProfileInfo(from: [
+      "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+      "--user-data-dir",
+      "/tmp/profiles/prof-beta/",
+    ])
+    XCTAssertEqual(splitInfo.profileID, "prof-beta")
+    XCTAssertEqual(splitInfo.userDataDir, "/tmp/profiles/prof-beta")
+
+    // 3. Default un-flagged instance
+    let defaultInfo = DotAXEngine.extractProfileInfo(from: [
+      "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+    ])
+    XCTAssertEqual(defaultInfo.profileID, "default")
+    XCTAssertNil(defaultInfo.userDataDir)
+
+    // 4. Case-insensitive profile matching
+    XCTAssertTrue(
+      DotAXEngine.matchesTargetProfile(
+        "PROF-ALPHA", profileID: inlineInfo.profileID, userDataDir: inlineInfo.userDataDir))
+    XCTAssertTrue(
+      DotAXEngine.matchesTargetProfile(
+        "profiles/prof-alpha", profileID: inlineInfo.profileID, userDataDir: inlineInfo.userDataDir))
+    XCTAssertFalse(
+      DotAXEngine.matchesTargetProfile(
+        "prof-beta", profileID: inlineInfo.profileID, userDataDir: inlineInfo.userDataDir))
+
+    // 5. Settings persistence & environment precedence
+    let paths = try makeTempPaths(name: "multi-instance-pin-settings")
+    var settings = DotCrewSettings.default
+    settings.targetProfile = "prof-alpha"
+    settings.targetProfileAlias = "work-slot"
+    settings.targetUserDataDir = "/tmp/profiles/prof-alpha"
+    try settings.save(to: paths.settingsJSON)
+
+    let reloaded = DotCrewSettings.load(from: paths.settingsJSON)
+    XCTAssertEqual(reloaded.targetProfile, "prof-alpha")
+    XCTAssertEqual(reloaded.targetProfileAlias, "work-slot")
+    XCTAssertEqual(reloaded.targetUserDataDir, "/tmp/profiles/prof-alpha")
+
+    let engineFromSettings = DotAXEngine(
+      settingsURL: paths.settingsJSON,
+      environmentOverride: [:]
+    )
+    let savedPin = engineFromSettings.effectivePinConfig()
+    XCTAssertEqual(savedPin.profile, "prof-alpha")
+    XCTAssertEqual(savedPin.alias, "work-slot")
+    XCTAssertEqual(savedPin.userDataDir, "/tmp/profiles/prof-alpha")
+
+    let engineEnvOverride = DotAXEngine(
+      settingsURL: paths.settingsJSON,
+      environmentOverride: [
+        "DOTCREW_TARGET_PROFILE": "prof-beta",
+        "DOTCREW_TARGET_ALIAS": "alt-slot",
+      ]
+    )
+    let envPin = engineEnvOverride.effectivePinConfig()
+    XCTAssertEqual(envPin.profile, "prof-beta")
+    XCTAssertEqual(envPin.alias, "alt-slot")
+    XCTAssertNil(envPin.userDataDir)
+  }
+
+  // MARK: - 14. v0.2.4: Closed-Loop Dot Multi-Bubble, AX Helpers, Dual MCP App Resources & GET /card
+
+  func testDotAXEngineTypingIndicatorBubbleMergeModelFilterAndCodeNewlines() {
+    // 1. Typing indicator detection (ZH/EN progressive cues vs false-positive model labels/long text)
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["正在输入…"]))
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["Dot is typing"]))
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["typing..."]))
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["正在思考"]))
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["thinking…"]))
+    XCTAssertTrue(DotAXEngine.detectTypingIndicator(in: ["正在回复"]))
+    XCTAssertFalse(DotAXEngine.detectTypingIndicator(in: ["Thinking"]), "Model name 'Thinking' must not trigger typing")
+    XCTAssertFalse(DotAXEngine.detectTypingIndicator(in: ["GPT-6.2 Sol", "发送"]))
+    let longProse = String(repeating: "这是一段正文说明，讨论正在输入状态的设计细节。", count: 8)
+    XCTAssertFalse(DotAXEngine.detectTypingIndicator(in: [longProse]), "Long prose >120 chars must not trigger typing")
+
+    // 2. Dot multi-bubble merging (deduping duplicates, ignoring blanks, preserving order)
+    let merged = DotAXEngine.mergeDotAssistantBubbles([
+      "  收到，我先核对。 ",
+      "收到，我先核对。",
+      "   ",
+      "核对完成：全部 3 项通过。",
+    ])
+    XCTAssertEqual(merged.bubbleCount, 2)
+    XCTAssertEqual(merged.text, "收到，我先核对。\n\n核对完成：全部 3 项通过。")
+
+    let emptyMerged = DotAXEngine.mergeDotAssistantBubbles(["", "  \n "])
+    XCTAssertEqual(emptyMerged.bubbleCount, 0)
+    XCTAssertNil(emptyMerged.text)
+
+    // 3. Dot active_model task-card button filtering
+    XCTAssertFalse(
+      DotAXEngine.isModelPickerButtonLabel("Spider · Astra 6.2 AutoLoop", mode: .dot),
+      "Task card button containing AutoLoop/middle-dot must not pollute active_model"
+    )
+    XCTAssertFalse(
+      DotAXEngine.isModelPickerButtonLabel("PaperFigure • 2线待核", mode: .dot)
+    )
+    XCTAssertFalse(
+      DotAXEngine.isModelPickerButtonLabel("标记为已完成", mode: .dot)
+    )
+    XCTAssertTrue(
+      DotAXEngine.isModelPickerButtonLabel("GPT-6.2 Sol", mode: .chatgpt)
+    )
+
+    // 4. ChatGPT code-block newline & single-line // comment boundary preservation
+    let explicitNewlines = DotAXEngine.joinAXCodeLines([
+      "// compute sum", "\n", "let total = 1 + 2", "\n", "print(total)",
+    ])
+    XCTAssertEqual(explicitNewlines, "// compute sum\nlet total = 1 + 2\nprint(total)")
+
+    let strippedNewlineComment = DotAXEngine.joinAXCodeLines([
+      "// initialize counter", "let count = 0", "count += 1",
+    ])
+    XCTAssertTrue(
+      strippedNewlineComment.contains("// initialize counter\nlet count = 0"),
+      "Single-line // comment must never swallow subsequent code line: got \(strippedNewlineComment)"
+    )
+
+    let urlCode = DotAXEngine.joinAXCodeLines([
+      "let endpoint = \"https://example.com/api\"",
+    ])
+    XCTAssertEqual(urlCode, "let endpoint = \"https://example.com/api\"")
+
+    // 5. Latest user-bubble delivery failure detection (ZH/EN cues vs normal/nil text)
+    let expectedFailure = "Message delivery failed (未送达 / 消息发送失败)"
+    XCTAssertEqual(DotAXEngine.detectDeliveryFailure(latestUserText: "请核对一下\n未送达"), expectedFailure)
+    XCTAssertEqual(DotAXEngine.detectDeliveryFailure(latestUserText: "消息发送失败"), expectedFailure)
+    XCTAssertEqual(DotAXEngine.detectDeliveryFailure(latestUserText: "Your message was Not Delivered"), expectedFailure)
+    XCTAssertEqual(DotAXEngine.detectDeliveryFailure(latestUserText: "Failed to send"), expectedFailure)
+    XCTAssertEqual(DotAXEngine.detectDeliveryFailure(latestUserText: "Message failed to send — retry"), expectedFailure)
+    XCTAssertNil(DotAXEngine.detectDeliveryFailure(latestUserText: "正常发送的提问内容"))
+    XCTAssertNil(DotAXEngine.detectDeliveryFailure(latestUserText: "   "))
+    XCTAssertNil(DotAXEngine.detectDeliveryFailure(latestUserText: nil))
+  }
+
+  func testSchedulerDotMultiBubbleQuietWindowAckGraceAndLateRecoveryRefresh() throws {
+    let paths = try makeTempPaths(name: "v024-dot-multibubble")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    var fakeNow: Double = 1000.0
+
+    let scheduler = DotCrewScheduler(
+      store: store,
+      driver: driver,
+      paths: paths,
+      dotQuietWindowSec: 5.0,
+      dotAckGraceSec: 15.0,
+      clock: { fakeNow }
+    )
+    let service = DotCrewService(
+      store: store,
+      driver: driver,
+      paths: paths,
+      scheduler: scheduler,
+      clock: { fakeNow }
+    )
+
+    // Verify ack bubble heuristic directly
+    XCTAssertTrue(DotCrewScheduler.looksLikeDotAckBubble("收到，我先核对一下。", bubbleCount: 1))
+    XCTAssertTrue(DotCrewScheduler.looksLikeDotAckBubble("Got it, checking now.", bubbleCount: 1))
+    XCTAssertFalse(
+      DotCrewScheduler.looksLikeDotAckBubble(
+        "核对完成：全部 12 项验收门禁均已通过，详见下方三份报告与完整摘要数据。".padding(
+          toLength: 140, withPad: "。", startingAt: 0
+        ),
+        bubbleCount: 1
+      )
+    )
+
+    var liveReply = DotReplySnapshot(
+      conversation: "conv-dot-multi",
+      isGenerating: false,
+      text: "收到，我先核对一下。",
+      sender: "dot",
+      messageCount: 2,
+      actualModel: nil,
+      typingIndicatorActive: false,
+      bubbleCount: 1
+    )
+    driver.replyHandler = { _, _, _ in liveReply }
+
+    let sub = try service.submit(prompt: "核对全部门禁并给出报告", mode: .dot, timeoutSec: 120)
+    _ = try scheduler.dispatchJob(id: sub.jobID)
+    XCTAssertEqual(driver.sendCalls, 1)
+
+    // Poll 1 (t=1002): short ack bubble arrives -> MUST stay running with live partialAnswer
+    fakeNow = 1002.0
+    try scheduler.pollRunningJobs()
+    let p1 = try store.requireJob(id: sub.jobID)
+    XCTAssertEqual(p1.state, .running, "Short Dot ack bubble must NOT prematurely mark done")
+    XCTAssertEqual(p1.partialAnswer, "收到，我先核对一下。")
+    XCTAssertTrue(p1.incomplete)
+
+    // Poll 2 (t=1009, 7s elapsed > dotQuietWindowSec 5s, < dotAckGraceSec 15s): still held by ack grace!
+    fakeNow = 1009.0
+    try scheduler.pollRunningJobs()
+    XCTAssertEqual(try store.requireJob(id: sub.jobID).state, .running)
+
+    // Poll 3 (t=1011): Dot typing indicator turns on -> resets quiet timer, surfaces telemetry
+    fakeNow = 1011.0
+    liveReply = DotReplySnapshot(
+      conversation: "conv-dot-multi",
+      isGenerating: true,
+      text: "收到，我先核对一下。",
+      sender: "dot",
+      messageCount: 2,
+      typingIndicatorActive: true,
+      bubbleCount: 1
+    )
+    try scheduler.pollRunningJobs()
+    XCTAssertEqual(try store.requireJob(id: sub.jobID).state, .running)
+    let statusWhileTyping = try service.handleUIAction(
+      action: "job_status",
+      params: ["job_id": sub.jobID]
+    )
+    let typingJob = try XCTUnwrap(statusWhileTyping["job"] as? [String: Any])
+    XCTAssertEqual(typingJob["typing_indicator_active"] as? Bool, true)
+    XCTAssertEqual(typingJob["bubble_count"] as? Int, 1)
+
+    // Poll 4 (t=1014): Second final report bubble lands -> quiet timer starts at t=1014
+    fakeNow = 1014.0
+    let mergedTwoBubbles = "收到，我先核对一下。\n\n核对完成：全部 3 项指标通过，详细清单如下。"
+    liveReply = DotReplySnapshot(
+      conversation: "conv-dot-multi",
+      isGenerating: false,
+      text: mergedTwoBubbles,
+      sender: "dot",
+      messageCount: 3,
+      typingIndicatorActive: false,
+      bubbleCount: 2
+    )
+    try scheduler.pollRunningJobs()
+    let p4 = try store.requireJob(id: sub.jobID)
+    XCTAssertEqual(p4.state, .running, "Quiet window should wait before settling final Dot reply")
+    XCTAssertEqual(p4.partialAnswer, mergedTwoBubbles)
+
+    // Poll 5 (t=1017, 3s < 5s quiet window): still running
+    fakeNow = 1017.0
+    try scheduler.pollRunningJobs()
+    XCTAssertEqual(try store.requireJob(id: sub.jobID).state, .running)
+
+    // Poll 6 (t=1020, 6s >= 5s quiet window): settles cleanly to .done with full merged 2-bubble answer
+    fakeNow = 1020.0
+    try scheduler.pollRunningJobs()
+    let settled = try store.requireJob(id: sub.jobID)
+    XCTAssertEqual(settled.state, .done)
+    XCTAssertEqual(settled.answer, mergedTwoBubbles)
+    XCTAssertFalse(settled.incomplete)
+
+    // Late 3rd bubble arrives after .done -> read-only recoverAnswer monotonically updates answer without sending
+    let mergedThreeBubbles = mergedTwoBubbles + "\n\n补充：已同步归档摘要并确认零遗留告警。"
+    driver.recoverHandler = { _, _, _, _, _ in
+      DotRecoveryResult(
+        found: true,
+        isGenerating: false,
+        conversation: "conv-dot-multi",
+        answer: mergedThreeBubbles,
+        partialAnswer: nil,
+        actualModel: nil,
+        quota: nil,
+        reason: "recovered_verified_reply",
+        typingIndicatorActive: false,
+        bubbleCount: 3
+      )
+    }
+    fakeNow = 1030.0
+    let refreshed = try service.recoverAnswer(jobID: sub.jobID, allowSwitch: false)
+    XCTAssertEqual(driver.sendCalls, 1, "recoverAnswer on done Dot job must NEVER resend")
+    XCTAssertEqual(refreshed.state, .done)
+    XCTAssertTrue(refreshed.recovered)
+    XCTAssertEqual(refreshed.answer, mergedThreeBubbles)
+    XCTAssertEqual(refreshed.bubbleCount, 3)
+    XCTAssertEqual(try store.requireJob(id: sub.jobID).answer, mergedThreeBubbles)
+  }
+
+  func testMCPDualResourcesInlineCardMetaJobStatusAndWebConsoleCardRoute() throws {
+    let paths = try makeTempPaths(name: "v024-dual-resources-web-card")
+    var settings = DotCrewSettings(reportPath: evidenceReportURL().path)
+    settings.targetProfile = "prof-alpha"
+    settings.targetProfileAlias = "work-slot"
+    try settings.save(to: paths.settingsJSON)
+
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+    let server = DotCrewMCPServer(service: service)
+
+    // 1. resources/list advertises BOTH panel.html and card.html (with scrollable: false)
+    let resListLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":401,"method":"resources/list"}"#))
+    let resList = try XCTUnwrap(
+      ((try parseJSONObject(resListLine))["result"] as? [String: Any])?["resources"] as? [[String: Any]]
+    )
+    XCTAssertEqual(resList.count, 2)
+    let cardDef = try XCTUnwrap(resList.first { ($0["uri"] as? String) == MCPAppUI.cardURI })
+    XCTAssertEqual(cardDef["mimeType"] as? String, "text/html;profile=mcp-app")
+    let cardMeta = try XCTUnwrap(cardDef["_meta"] as? [String: Any])
+    let cardAgyMeta = try XCTUnwrap(cardMeta["com.google.antigravity/ui"] as? [String: Any])
+    XCTAssertEqual(cardAgyMeta["scrollable"] as? Bool, false)
+
+    // 2. resources/read(ui://dotcrew/card.html) serves self-contained CSP-safe inline card
+    let cardReadLine = try XCTUnwrap(
+      server.handleLine(
+        #"{"jsonrpc":"2.0","id":402,"method":"resources/read","params":{"uri":"ui://dotcrew/card.html"}}"#
+      )
+    )
+    let cardContents = try XCTUnwrap(
+      ((try parseJSONObject(cardReadLine))["result"] as? [String: Any])?["contents"] as? [[String: Any]]
+    )
+    XCTAssertEqual(cardContents.count, 1)
+    XCTAssertEqual(cardContents[0]["uri"] as? String, "ui://dotcrew/card.html")
+    XCTAssertEqual(cardContents[0]["mimeType"] as? String, "text/html;profile=mcp-app")
+    let cardReadMeta = try XCTUnwrap(cardContents[0]["_meta"] as? [String: Any])
+    let cardReadAgy = try XCTUnwrap(cardReadMeta["com.google.antigravity/ui"] as? [String: Any])
+    XCTAssertEqual(cardReadAgy["scrollable"] as? Bool, false)
+    let cardHTML = try XCTUnwrap(cardContents[0]["text"] as? String)
+    XCTAssertTrue(cardHTML.contains("ui/initialize"))
+    XCTAssertTrue(cardHTML.contains("job_status"))
+    XCTAssertTrue(cardHTML.contains("open_dotcrew_panel"))
+    XCTAssertFalse(cardHTML.contains("<script src=\"http"))
+    XCTAssertFalse(cardHTML.contains("href=\"http"))
+
+    // 3. tools/list: ONLY submit and followup bind ui://dotcrew/card.html; read-only/query/cancel tools carry no _meta.ui; panel tools point to panel.html
+    let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":403,"method":"tools/list"}"#))
+    let tools = try XCTUnwrap(
+      ((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]]
+    )
+    let toolsByName = Dictionary(uniqueKeysWithValues: tools.compactMap { t -> (String, [String: Any])? in
+      guard let name = t["name"] as? String else { return nil }
+      return (name, t)
+    })
+    for name in ["submit", "followup"] {
+      let tool = try XCTUnwrap(toolsByName[name], "Missing tool \(name)")
+      let uiMeta = try XCTUnwrap((tool["_meta"] as? [String: Any])?["ui"] as? [String: Any])
+      XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html", "Tool \(name) must bind inline card")
+    }
+    let headlessTools = [
+      "health_check", "usage_limits", "list_jobs", "status",
+      "result_by_id", "recover_answer", "cancel_job",
+    ]
+    for name in headlessTools {
+      let tool = try XCTUnwrap(toolsByName[name], "Missing tool \(name)")
+      let uiMeta = (tool["_meta"] as? [String: Any])?["ui"]
+      XCTAssertNil(uiMeta, "Tool \(name) must NOT carry _meta.ui")
+    }
+    for panelName in ["open_dotcrew_panel", "cadence_audit"] {
+      let tool = try XCTUnwrap(toolsByName[panelName])
+      let uiMeta = try XCTUnwrap((tool["_meta"] as? [String: Any])?["ui"] as? [String: Any])
+      XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/panel.html")
+    }
+    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Do NOT proactively call health_check"))
+    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Only submit and followup bind ui://dotcrew/card.html"))
+    let uiActionProps = try XCTUnwrap(
+      (toolsByName["dotcrew_ui_action"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
+    )
+    let actionEnum = try XCTUnwrap((uiActionProps["action"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertTrue(actionEnum.contains("job_status"))
+
+    // 4. dotcrew_ui_action(action: "job_status") returns lightweight single-job + pinned profile metadata
+    let subJob = try service.submit(prompt: "Live card status probe", mode: .dot)
+    let jobStatusReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 404,
+      "method": "tools/call",
+      "params": [
+        "name": "dotcrew_ui_action",
+        "arguments": ["action": "job_status", "job_id": subJob.jobID, "include_answer": true],
+      ],
+    ]
+    let jobStatusLine = try XCTUnwrap(server.handleLine(try DotJSON.format(jobStatusReq, pretty: false)))
+    let jobStatusRes = try XCTUnwrap((try parseJSONObject(jobStatusLine))["result"] as? [String: Any])
+    XCTAssertEqual(jobStatusRes["isError"] as? Bool, false)
+    let jsStruct = try XCTUnwrap(jobStatusRes["structuredContent"] as? [String: Any])
+    XCTAssertEqual(jsStruct["ok"] as? Bool, true)
+    XCTAssertEqual(jsStruct["action"] as? String, "job_status")
+    XCTAssertEqual(jsStruct["is_active"] as? Bool, true)
+    XCTAssertEqual(jsStruct["target_profile"] as? String, "prof-alpha")
+    XCTAssertEqual(jsStruct["target_alias"] as? String, "work-slot")
+    let jobPayload = try XCTUnwrap(jsStruct["job"] as? [String: Any])
+    XCTAssertEqual(jobPayload["job_id"] as? String, subJob.jobID)
+    XCTAssertEqual(jobPayload["target_profile"] as? String, "prof-alpha")
+    XCTAssertEqual(jobPayload["target_alias"] as? String, "work-slot")
+
+    // 5. DotCrewWebServer GET /card and GET /api/job loopback endpoints
+    let webServer = DotCrewWebServer(
+      service: service,
+      port: 0,
+      defaultReportPath: evidenceReportURL().path
+    )
+    let port = try webServer.start()
+    defer { webServer.stop() }
+
+    func getHTTP(_ path: String) throws -> (status: Int, body: Data) {
+      let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))
+      var req = URLRequest(url: url, timeoutInterval: 5.0)
+      req.httpMethod = "GET"
+      final class Box: @unchecked Sendable {
+        var status = 0
+        var data = Data()
+        var err: Error?
+      }
+      let box = Box()
+      let sem = DispatchSemaphore(value: 0)
+      let session = URLSession(configuration: .ephemeral)
+      defer { session.invalidateAndCancel() }
+      session.dataTask(with: req) { data, resp, err in
+        box.data = data ?? Data()
+        box.status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        box.err = err
+        sem.signal()
+      }.resume()
+      XCTAssertEqual(sem.wait(timeout: .now() + 6.0), .success)
+      if let err = box.err { throw err }
+      return (box.status, box.data)
+    }
+
+    let cardDefault = try getHTTP("/card")
+    XCTAssertEqual(cardDefault.status, 200)
+    let cardDefaultHTML = String(decoding: cardDefault.body, as: UTF8.self)
+    XCTAssertTrue(cardDefaultHTML.contains("window.__DOTCREW_WEB_API__ = true;"))
+    XCTAssertTrue(cardDefaultHTML.contains(subJob.jobID))
+
+    let cardByID = try getHTTP("/card?job_id=\(subJob.jobID)")
+    XCTAssertEqual(cardByID.status, 200)
+    let cardMissing = try getHTTP("/card?job_id=nonexistent-id")
+    XCTAssertEqual(cardMissing.status, 404)
+
+    let apiJob = try getHTTP("/api/job?job_id=\(subJob.jobID)")
+    XCTAssertEqual(apiJob.status, 200)
+    let apiJobObj = try XCTUnwrap(JSONSerialization.jsonObject(with: apiJob.body) as? [String: Any])
+    XCTAssertEqual(apiJobObj["ok"] as? Bool, true)
+    XCTAssertEqual(apiJobObj["action"] as? String, "job_status")
+
+    let apiMissingParam = try getHTTP("/api/job")
+    XCTAssertEqual(apiMissingParam.status, 400)
+    let apiUnknown = try getHTTP("/api/job?job_id=nonexistent-id")
+    XCTAssertEqual(apiUnknown.status, 404)
+  }
+
+  // MARK: - 16. Round 3: Attachments Validator, MCP Schema & Fail-Fast Enqueue Guard
+
+  func testDotAttachmentValidatorRulesAndDeduplication() throws {
+    let dir = try makeTempDir(name: "attachments-validator")
+
+    let pngURL = dir.appendingPathComponent("diagram.png")
+    let jpgURL = dir.appendingPathComponent("photo.JPG")
+    let pdfURL = dir.appendingPathComponent("spec.pdf")
+    let txtURL = dir.appendingPathComponent("notes.txt")
+    let emptyURL = dir.appendingPathComponent("empty.png")
+    let symlinkURL = dir.appendingPathComponent("link.png")
+    let subdirURL = dir.appendingPathComponent("folder.png")
+
+    try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: pngURL)
+    try Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).write(to: jpgURL)
+    try Data("%PDF-1.7\n".utf8).write(to: pdfURL)
+    try Data("hello".utf8).write(to: txtURL)
+    try Data().write(to: emptyURL)
+    try FileManager.default.createDirectory(at: subdirURL, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: pngURL)
+
+    // Empty / nil -> empty result
+    XCTAssertEqual(try DotAttachmentValidator.validate(nil), [])
+    XCTAssertEqual(try DotAttachmentValidator.validate([]), [])
+
+    // Valid png/jpg/pdf + deduplication preserving order
+    let dupVariant = dir.appendingPathComponent("sub/../diagram.png").path
+    let validated = try DotAttachmentValidator.validate([
+      pngURL.path,
+      jpgURL.path,
+      dupVariant,
+      pdfURL.path,
+    ])
+    XCTAssertEqual(validated.count, 3)
+    XCTAssertEqual(validated.map(\.filename), ["diagram.png", "photo.JPG", "spec.pdf"])
+    XCTAssertEqual(validated.map(\.ext), ["png", "jpg", "pdf"])
+    XCTAssertEqual(validated.map(\.mimeType), ["image/png", "image/jpeg", "application/pdf"])
+    XCTAssertEqual(validated.map(\.isImage), [true, true, false])
+    XCTAssertTrue(validated.allSatisfy { $0.sizeBytes > 0 })
+
+    func expectInvalid(_ paths: [String], _ label: String) {
+      XCTAssertThrowsError(try DotAttachmentValidator.validate(paths), label) { error in
+        XCTAssertEqual((error as? DotProblem)?.code, "invalid_attachment", label)
+      }
+    }
+
+    // > maxAttachments (5)
+    let sixFiles = (0..<6).map { i -> String in
+      let u = dir.appendingPathComponent("img\(i).png")
+      try? Data([0x89, 0x50, 0x4E, 0x47]).write(to: u)
+      return u.path
+    }
+    expectInvalid(sixFiles, "More than 5 attachments must be rejected")
+
+    // Bad extension, symlink, missing, empty, directory, relative path, tilde missing
+    expectInvalid([txtURL.path], "Disallowed extension .txt must be rejected")
+    expectInvalid([symlinkURL.path], "Symlink attachment must be rejected")
+    expectInvalid([dir.appendingPathComponent("missing.png").path], "Missing file must be rejected")
+    expectInvalid([emptyURL.path], "0-byte file must be rejected")
+    expectInvalid([subdirURL.path], "Directory must be rejected")
+    expectInvalid(["relative/diagram.png"], "Relative path must be rejected")
+    expectInvalid(["~/nonexistent_dotcrew_test_attachment_xyz.png"], "Missing ~/ file must be rejected")
+
+    // Sensitive filenames & paths
+    for name in [".env", "credentials.png", "id_rsa.png", "my_secret.pdf", "api_token.jpg", "cookies.png", "prod.sqlite.png", "client.pem"] {
+      let sensitiveURL = dir.appendingPathComponent(name)
+      try Data([0x89, 0x50, 0x4E, 0x47]).write(to: sensitiveURL)
+      expectInvalid([sensitiveURL.path], "Sensitive file \(name) must be rejected")
+    }
+  }
+
+  func testMCPServerAttachmentsSchemaAndSchedulerFailFast() throws {
+    let paths = try makeTempPaths(name: "mcp-attachments")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths)
+    let server = DotCrewMCPServer(service: service)
+
+    let attachDir = try makeTempDir(name: "mcp-attach-files")
+    let validPNG = attachDir.appendingPathComponent("arch.png")
+    try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: validPNG)
+
+    // 1. tools/list schema exposes optional attachments (maxItems: 5) on submit & followup only
+    let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":501,"method":"tools/list"}"#))
+    let tools = try XCTUnwrap(
+      ((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]]
+    )
+    let byName = Dictionary(uniqueKeysWithValues: tools.compactMap { t -> (String, [String: Any])? in
+      guard let n = t["name"] as? String else { return nil }
+      return (n, t)
+    })
+    for name in ["submit", "followup"] {
+      let tool = try XCTUnwrap(byName[name])
+      let uiMeta = try XCTUnwrap((tool["_meta"] as? [String: Any])?["ui"] as? [String: Any])
+      XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html")
+      let props = try XCTUnwrap((tool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+      let attachSchema = try XCTUnwrap(props["attachments"] as? [String: Any])
+      XCTAssertEqual(attachSchema["type"] as? String, "array")
+      XCTAssertEqual(attachSchema["maxItems"] as? Int, 5)
+      XCTAssertEqual((attachSchema["items"] as? [String: Any])?["type"] as? String, "string")
+    }
+    for name in ["health_check", "usage_limits", "list_jobs", "status", "result_by_id", "recover_answer", "cancel_job"] {
+      XCTAssertNil((byName[name]?["_meta"] as? [String: Any])?["ui"])
+    }
+    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Do NOT proactively call health_check"))
+
+    // 2. Non-string array element fails with invalid_params and never touches queue or driver
+    let badTypeReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 502,
+      "method": "tools/call",
+      "params": [
+        "name": "submit",
+        "arguments": ["prompt": "Analyze image", "attachments": [123]],
+      ],
+    ]
+    let badTypeLine = try XCTUnwrap(server.handleLine(try DotJSON.format(badTypeReq, pretty: false)))
+    let badTypeRes = try XCTUnwrap((try parseJSONObject(badTypeLine))["result"] as? [String: Any])
+    XCTAssertEqual(badTypeRes["isError"] as? Bool, true)
+    XCTAssertEqual((badTypeRes["structuredContent"] as? [String: Any])?["error_code"] as? String, "invalid_params")
+    XCTAssertEqual(try store.listJobs(limit: 10).count, 0)
+    XCTAssertEqual(driver.sendCalls, 0)
+
+    // 3. Invalid attachment path fails fast with invalid_attachment without enqueueing or calling ChatGPT.app
+    let missingPath = attachDir.appendingPathComponent("does-not-exist.png").path
+    let failReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 503,
+      "method": "tools/call",
+      "params": [
+        "name": "submit",
+        "arguments": ["prompt": "Analyze image", "attachments": [missingPath]],
+      ],
+    ]
+    let failLine = try XCTUnwrap(server.handleLine(try DotJSON.format(failReq, pretty: false)))
+    let failRes = try XCTUnwrap((try parseJSONObject(failLine))["result"] as? [String: Any])
+    XCTAssertEqual(failRes["isError"] as? Bool, true)
+    XCTAssertEqual((failRes["structuredContent"] as? [String: Any])?["error_code"] as? String, "invalid_attachment")
+    XCTAssertEqual(try store.listJobs(limit: 10).count, 0)
+    XCTAssertEqual(driver.sendCalls, 0)
+
+    // 4. Valid attachment enqueues and persists canonical path in QueueStore
+    let okReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 504,
+      "method": "tools/call",
+      "params": [
+        "name": "submit",
+        "arguments": ["prompt": "Analyze arch diagram", "attachments": [validPNG.path]],
+      ],
+    ]
+    let okLine = try XCTUnwrap(server.handleLine(try DotJSON.format(okReq, pretty: false)))
+    let okRes = try XCTUnwrap((try parseJSONObject(okLine))["result"] as? [String: Any])
+    XCTAssertEqual(okRes["isError"] as? Bool, false)
+    let jobID = try XCTUnwrap((okRes["structuredContent"] as? [String: Any])?["job_id"] as? String)
+    let stored = try store.requireJob(id: jobID)
+    XCTAssertEqual(stored.attachmentCount, 1)
+    XCTAssertEqual(stored.attachmentFilenames, ["arch.png"])
+    XCTAssertEqual(driver.sendCalls, 0, "Submit only enqueues; AX send happens in scheduler")
+  }
+
+  // MARK: - 17. Round 4: Per-Job Account Provenance Migration, Isolation & Followup Inheritance
+
+  func testQueueStoreLegacyMigrationAddsNullAccountProvenanceColumns() throws {
+    let paths = try makeTempPaths(name: "legacy-v2-migration")
+    try FileManager.default.createDirectory(
+      at: paths.dataDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+
+    // Create a pre-v3 SQLite table WITHOUT target_profile / target_alias columns.
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open_v2(paths.queueSQLite.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+    let legacySQL = """
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        created REAL NOT NULL,
+        changed REAL NOT NULL,
+        state TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        conversation TEXT,
+        parent TEXT,
+        dedup TEXT UNIQUE,
+        answer TEXT,
+        partial_answer TEXT,
+        incomplete INTEGER NOT NULL DEFAULT 0,
+        requested_model TEXT,
+        actual_model TEXT,
+        fallback_used INTEGER NOT NULL DEFAULT 0,
+        model_downgraded INTEGER NOT NULL DEFAULT 0,
+        model_downgrade_reason TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        wait_reason TEXT,
+        commit_point_at REAL
+      );
+      INSERT INTO jobs (id, created, changed, state, request_json, answer, incomplete, fallback_used, model_downgraded)
+      VALUES ('legacy-job-001', 1700000000, 1700000005, 'done', '{"prompt":"old task","mode":"dot","timeout_sec":120}', 'old answer', 0, 0, 0);
+      PRAGMA user_version = 2;
+      """
+    XCTAssertEqual(sqlite3_exec(db, legacySQL, nil, nil, nil), SQLITE_OK)
+    sqlite3_close(db)
+
+    // Open with QueueStore -> idempotent v3 migration runs.
+    let store = try QueueStore(paths: paths)
+    let legacyJob = try store.requireJob(id: "legacy-job-001")
+    XCTAssertEqual(legacyJob.state, .done)
+    XCTAssertEqual(legacyJob.answer, "old answer")
+    XCTAssertNil(legacyJob.targetProfile, "Legacy row must NOT fabricate target_profile")
+    XCTAssertNil(legacyJob.targetAlias, "Legacy row must NOT fabricate target_alias")
+
+    // updateTargetIdentity stamps nil fields once and never overwrites non-nil values with nil/blank.
+    let stamped = try store.updateTargetIdentity(
+      jobId: "legacy-job-001",
+      profile: "prof-alpha",
+      alias: "alpha"
+    )
+    XCTAssertEqual(stamped.targetProfile, "prof-alpha")
+    XCTAssertEqual(stamped.targetAlias, "alpha")
+
+    let preserved = try store.updateTargetIdentity(
+      jobId: "legacy-job-001",
+      profile: nil,
+      alias: "   "
+    )
+    XCTAssertEqual(preserved.targetProfile, "prof-alpha")
+    XCTAssertEqual(preserved.targetAlias, "alpha")
+  }
+
+  func testPerJobAccountProvenanceIsolationAndFollowupInheritance() throws {
+    let paths = try makeTempPaths(name: "provenance-isolation")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+
+    // Insert a legacy terminal row with no provenance.
+    let legacyReq = JobRequest(prompt: "Legacy unlabeled task", mode: .dot, timeoutSec: 120)
+    let legacyQueued = try store.enqueue(request: legacyReq, now: 1000)
+    _ = try store.claimQueued(id: legacyQueued.id, now: 1001)
+    _ = try store.markDone(id: legacyQueued.id, answer: "legacy done", now: 1002)
+
+    // Pin global account to "otis".
+    var settings = DotCrewSettings.default
+    settings.targetProfile = "prof-otis"
+    settings.targetProfileAlias = "otis"
+    try settings.save(to: paths.settingsJSON)
+
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+
+    let jobA = try service.submit(prompt: "Job under otis", mode: .chatgpt)
+    XCTAssertEqual(jobA.targetProfile, "prof-otis")
+    XCTAssertEqual(jobA.targetAlias, "otis")
+    let jobARecord = try store.requireJob(id: jobA.jobID)
+    XCTAssertEqual(jobARecord.targetProfile, "prof-otis")
+    XCTAssertEqual(jobARecord.targetAlias, "otis")
+
+    // Complete job A so we can test followup inheritance after switching pin.
+    let dispatchedA = try service.scheduler.dispatchJob(id: jobA.jobID)
+    XCTAssertEqual(dispatchedA.state, .running)
+    XCTAssertEqual(dispatchedA.targetProfile, "prof-otis")
+    XCTAssertEqual(dispatchedA.targetAlias, "otis")
+    _ = try store.markDone(id: jobA.jobID, answer: "done under otis")
+
+    // Switch global pin on disk to "work".
+    settings.targetProfile = "prof-work"
+    settings.targetProfileAlias = "work"
+    try settings.save(to: paths.settingsJSON)
+
+    let jobB = try service.submit(prompt: "Job under work", mode: .dot)
+    XCTAssertEqual(jobB.targetProfile, "prof-work")
+    XCTAssertEqual(jobB.targetAlias, "work")
+
+    // Verify zero cross-account leakage across status, resultByID, job_status UI action, and dashboardPayload.
+    let statusA = try service.status(jobID: jobA.jobID)
+    XCTAssertEqual(statusA.targetProfile, "prof-otis")
+    XCTAssertEqual(statusA.targetAlias, "otis")
+
+    let resultA = try service.resultByID(jobID: jobA.jobID)
+    XCTAssertEqual(resultA.targetProfile, "prof-otis")
+    XCTAssertEqual(resultA.targetAlias, "otis")
+
+    let uiStatusA = try service.handleUIAction(action: "job_status", params: ["job_id": jobA.jobID])
+    XCTAssertEqual(uiStatusA["target_profile"] as? String, "prof-otis")
+    XCTAssertEqual(uiStatusA["target_alias"] as? String, "otis")
+
+    // Terminal legacy job MUST stay nil/nil even though global pin is now "work".
+    let statusLegacy = try service.status(jobID: legacyQueued.id)
+    XCTAssertNil(statusLegacy.targetProfile)
+    XCTAssertNil(statusLegacy.targetAlias)
+    let uiLegacy = try service.handleUIAction(action: "job_status", params: ["job_id": legacyQueued.id])
+    XCTAssertNil(uiLegacy["target_profile"] as? String)
+    XCTAssertNil(uiLegacy["target_alias"] as? String)
+
+    let dashboard = try service.dashboardPayload(days: 30, source: .live)
+    let recentByID = Dictionary(uniqueKeysWithValues: dashboard.recentJobs.map { ($0.id, $0) })
+    XCTAssertEqual(recentByID[jobA.jobID]?.targetProfile, "prof-otis")
+    XCTAssertEqual(recentByID[jobA.jobID]?.targetAlias, "otis")
+    XCTAssertEqual(recentByID[jobB.jobID]?.targetProfile, "prof-work")
+    XCTAssertEqual(recentByID[jobB.jobID]?.targetAlias, "work")
+    XCTAssertNil(recentByID[legacyQueued.id]?.targetProfile)
+    XCTAssertNil(recentByID[legacyQueued.id]?.targetAlias)
+
+    // Followup on job A while global pin is "work" MUST inherit job A's "otis" provenance.
+    let followupA = try service.followup(jobID: jobA.jobID, prompt: "Followup on otis")
+    XCTAssertEqual(followupA.targetProfile, "prof-otis")
+    XCTAssertEqual(followupA.targetAlias, "otis")
+    let followupARecord = try store.requireJob(id: followupA.jobID)
+    XCTAssertEqual(followupARecord.targetProfile, "prof-otis")
+    XCTAssertEqual(followupARecord.targetAlias, "otis")
   }
 }
