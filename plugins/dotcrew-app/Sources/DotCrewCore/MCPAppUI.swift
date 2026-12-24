@@ -87,14 +87,21 @@ public enum MCPAppUI {
 
   /// Renders the single self-contained HTML document.
   /// When `initialPayloadJSON` is provided, injects `window.__DOTCREW_INITIAL_DATA__` for immediate
-  /// standalone rendering inside `DotCrew.app`'s `WKWebView`, `--export-html`, and `ui-kb audit`.
+  /// standalone rendering inside `DotCrew.app`'s `WKWebView`, `dotcrew web`, `--export-html`, and `ui-kb audit`.
+  /// - Parameters:
+  ///   - webAPI: Enables live loopback HTTP transport (`/api/action` & `/api/dashboard`) when served by `DotCrewWebServer`.
+  ///   - nativeHost: Hides web controls already provided by `DotCrew.app`'s native macOS Cocoa toolbar to prevent duplicate chrome.
   public static func renderStandaloneHTML(
     version: String = DotCrewInfo.version,
-    initialPayloadJSON: String? = nil
+    initialPayloadJSON: String? = nil,
+    webAPI: Bool = false,
+    nativeHost: Bool = false
   ) -> String {
     let safeVersion = escapeJSString(version)
     var bootstrapLines: [String] = [
       "window.__DOTCREW_VERSION__ = \"\(safeVersion)\";",
+      "window.__DOTCREW_WEB_API__ = \(webAPI ? "true" : "false");",
+      "window.__DOTCREW_NATIVE_HOST__ = \(nativeHost ? "true" : "false");",
     ]
     if let raw = initialPayloadJSON?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
       bootstrapLines.append("window.__DOTCREW_STANDALONE__ = true;")
@@ -109,13 +116,20 @@ public enum MCPAppUI {
   /// Convenience overload encoding any `Encodable` payload (e.g. `DotCrewDashboardPayload` or `CadenceAuditReport`).
   public static func renderStandaloneHTML<T: Encodable>(
     version: String = DotCrewInfo.version,
-    payload: T
+    payload: T,
+    webAPI: Bool = false,
+    nativeHost: Bool = false
   ) throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let data = try encoder.encode(payload)
     let json = String(decoding: data, as: UTF8.self)
-    return renderStandaloneHTML(version: version, initialPayloadJSON: json)
+    return renderStandaloneHTML(
+      version: version,
+      initialPayloadJSON: json,
+      webAPI: webAPI,
+      nativeHost: nativeHost
+    )
   }
 
   private static func escapeJSString(_ value: String) -> String {
@@ -309,7 +323,7 @@ button:disabled {
   cursor: default;
 }
 
-:where(button, a, [tabindex="0"]):focus-visible {
+:where(button, a, select, [tabindex="0"]):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -321,13 +335,74 @@ button:disabled {
   }
 }
 
-/* Header */
+/* Native macOS WKWebView host: avoid duplicating Cocoa toolbar controls */
+body.native-host .mode-switcher,
+body.native-host #source-seg-group,
+body.native-host #btn-refresh {
+  display: none !important;
+}
+
+body.native-host .mast-top {
+  justify-content: flex-start;
+  margin-bottom: 4px;
+}
+
+/* Header & ChatGPT-style Mode Dropdown */
 .mast {
   padding-bottom: 12px;
 }
 
+.mast-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.mode-switcher {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.mode-select {
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border: 0;
+  box-shadow: none;
+  border-radius: 6px;
+  padding: 5px 28px 5px 10px;
+  min-height: 30px;
+  max-width: 100%;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.mode-select:hover {
+  background: var(--bg-surface-hover);
+}
+
+.mode-chevron {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 12px;
+  height: 12px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
+
 .eyebrow {
-  margin: 0 0 4px;
+  margin: 0;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.13em;
@@ -490,6 +565,179 @@ button:disabled {
 
 .live-banner[hidden] {
   display: none;
+}
+
+.panel-section[hidden] {
+  display: none;
+}
+
+.seg-group[hidden] {
+  display: none;
+}
+
+/* Subagent Mode Overview & Quick Commands */
+.subagent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.subagent-cell {
+  background: var(--bg-surface);
+  border-radius: 6px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.subagent-k {
+  margin: 0 0 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.subagent-v {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.subagent-v[data-tone="ready"] { color: var(--slate); }
+.subagent-v[data-tone="active"] { color: var(--terracotta); }
+.subagent-v[data-tone="warn"] { color: var(--amber); }
+.subagent-v[data-tone="error"] { color: var(--crimson); }
+
+.subagent-d {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.subagent-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.subagent-wake-btn {
+  background: var(--bg-surface-selected);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  min-height: 28px;
+}
+
+.subagent-wake-btn:hover:not(:disabled) {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
+
+.subagent-cta {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  min-height: 28px;
+}
+
+.subagent-cta:hover:not(:disabled) {
+  background: var(--terracotta);
+  color: #FAF8F4;
+}
+
+.cmd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cmd-item {
+  background: var(--bg-surface);
+  border-radius: 6px;
+  padding: 9px 11px;
+}
+
+.cmd-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 5px;
+}
+
+.cmd-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.copy-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.copy-btn {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  background: var(--bg-surface-hover);
+  padding: 3px 9px;
+  min-height: 26px;
+  min-width: 44px;
+}
+
+.copy-btn:hover:not(:disabled) {
+  background: var(--bg-surface-selected);
+}
+
+.copy-btn[data-copied] {
+  background: var(--slate-tint);
+  color: var(--slate);
+}
+
+.copy-btn[data-failed] {
+  background: var(--crimson-tint);
+  color: var(--crimson);
+}
+
+.copy-tip {
+  font-size: 11.5px;
+  color: var(--slate);
+  min-width: 0;
+}
+
+.copy-tip[data-failed] {
+  color: var(--crimson);
+}
+
+.cmd-code {
+  display: block;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink-body);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+.foot-engine-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-muted);
 }
 
 /* Editorial Sections */
@@ -983,6 +1231,10 @@ button:disabled {
   color: var(--ink-muted);
 }
 
+.disclosure-btn:hover .disclosure-meta {
+  color: var(--ink-body);
+}
+
 .disclosure-arrow {
   font-size: 11.5px;
   font-weight: 500;
@@ -996,6 +1248,27 @@ button:disabled {
 
 .queue-body[hidden] {
   display: none;
+}
+
+.queue-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  background: var(--bg-surface);
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.queue-toolbar-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .job-list {
@@ -1196,11 +1469,18 @@ button:disabled {
   .clock-count-lbl {
     font-size: 11.5px;
   }
+  .subagent-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 360px) {
   .sheet {
     padding: 12px 10px 22px;
+  }
+  .mode-select {
+    font-size: 12.5px;
+    padding: 4px 24px 4px 8px;
   }
   .tl-row,
   .tl-ticks-row {
@@ -1223,7 +1503,8 @@ button:disabled {
 }
 
 @media (pointer: coarse) {
-  button {
+  button,
+  .mode-select {
     min-height: 36px;
   }
 }
@@ -1235,11 +1516,14 @@ button:disabled {
   .tl-handoff-dot {
     forced-color-adjust: none;
   }
+  .mode-select {
+    border: 1px solid ButtonText;
+  }
   .seg-btn[aria-pressed="true"]::after,
   .tab-btn[aria-selected="true"]::after {
     border-bottom-color: Highlight;
   }
-  :where(button, a, [tabindex="0"]):focus-visible {
+  :where(button, a, select, [tabindex="0"]):focus-visible {
     outline: 2px solid Highlight;
   }
 }
@@ -1248,7 +1532,19 @@ button:disabled {
 <body>
 <div class="sheet" id="app">
   <header class="mast">
-    <p class="eyebrow">AUTOLOOP · CADENCE AUDIT</p>
+    <div class="mast-top">
+      <div class="mode-switcher">
+        <label for="view-mode-select" class="visually-hidden">切换 DotCrew 工作模式</label>
+        <select id="view-mode-select" name="view_mode" class="mode-select" aria-label="切换 DotCrew 工作模式">
+          <option value="autoloop">AutoLoop · 持续总控</option>
+          <option value="subagent">Subagent · 子智能体</option>
+        </select>
+        <svg class="mode-chevron" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <p class="eyebrow" id="mast-eyebrow">AUTOLOOP · CADENCE AUDIT</p>
+    </div>
     <h1 class="mast-title" id="page-title">DotCrew 持续时长与轮次复盘</h1>
     <p class="mast-sub" id="page-subtitle">正在载入轮次检查点与实时队列…</p>
   </header>
@@ -1267,7 +1563,7 @@ button:disabled {
         <span class="status-pill" id="sol-pill" hidden></span>
       </div>
       <div class="controls-bar" role="toolbar" aria-label="数据源与外观控制">
-        <div class="seg-group" role="group" aria-label="数据来源">
+        <div class="seg-group" id="source-seg-group" role="group" aria-label="数据来源">
           <button type="button" class="seg-btn" data-source="combined" aria-pressed="true">全部</button>
           <button type="button" class="seg-btn" data-source="live" aria-pressed="false">实时</button>
           <button type="button" class="seg-btn" data-source="report_json" aria-pressed="false">复盘</button>
@@ -1278,6 +1574,14 @@ button:disabled {
     </div>
 
     <div class="live-banner" id="action-banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="panel-section" id="sec-subagent-overview" hidden>
+      <div class="section-head">
+        <h2>通道与免费快道概览</h2>
+        <span class="section-span tabular" id="subagent-span">实时通道状态</span>
+      </div>
+      <div class="subagent-grid tabular" id="subagent-grid"></div>
+    </section>
 
     <section class="panel-section" id="sec-timeline">
       <div class="section-head">
@@ -1316,15 +1620,71 @@ button:disabled {
 
     <section class="panel-section" id="sec-queue">
       <h2 class="disclosure-head">
-        <button type="button" class="disclosure-btn" id="queue-toggle" aria-expanded="true" aria-controls="queue-body">
+        <button type="button" class="disclosure-btn" id="queue-toggle" aria-expanded="false" aria-controls="queue-body">
           <span class="disclosure-title-wrap">
-            <span>D · 实时队列与恢复区</span>
+            <span id="queue-heading-text">D · 实时队列与恢复区</span>
             <span class="disclosure-meta tabular" id="queue-meta">0 项任务</span>
           </span>
-          <span class="disclosure-arrow" id="queue-arrow" aria-hidden="true">收起</span>
+          <span class="disclosure-arrow" id="queue-arrow" aria-hidden="true">展开</span>
         </button>
       </h2>
-      <div class="queue-body" id="queue-body"></div>
+      <div class="queue-body" id="queue-body" hidden></div>
+    </section>
+
+    <section class="panel-section" id="sec-subagent-cmds" hidden>
+      <h2 class="disclosure-head">
+        <button type="button" class="disclosure-btn" id="cmds-toggle" aria-expanded="false" aria-controls="cmds-body">
+          <span class="disclosure-title-wrap">
+            <span>MCP &amp; Sol 快道快捷命令</span>
+            <span class="disclosure-meta">4 条通用接入</span>
+          </span>
+          <span class="disclosure-arrow" id="cmds-arrow" aria-hidden="true">展开</span>
+        </button>
+      </h2>
+      <div class="queue-body" id="cmds-body" hidden>
+        <ul class="cmd-list" role="list">
+          <li class="cmd-item">
+            <div class="cmd-head">
+              <span class="cmd-label">一键写入 MCP（支持 agy / codex / claude / cursor）</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="cmd-connect" aria-label="复制一键接入 MCP 命令">复制</button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <code class="cmd-code" id="cmd-connect">dotcrew connect codex --write</code>
+          </li>
+          <li class="cmd-item">
+            <div class="cmd-head">
+              <span class="cmd-label">Antigravity / Codex / Claude 通用 MCP 接入</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="cmd-agy" aria-label="复制 Antigravity MCP 接入命令">复制</button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <code class="cmd-code" id="cmd-agy">agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp</code>
+          </li>
+          <li class="cmd-item">
+            <div class="cmd-head">
+              <span class="cmd-label">GPT-6.2 Sol 免费快道试发</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="cmd-sol" aria-label="复制 Sol 免费快道提交命令">复制</button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <code class="cmd-code" id="cmd-sol">dotcrew submit --sol --prompt "总结当前项目结构并给出 3 条可执行建议"</code>
+          </li>
+          <li class="cmd-item">
+            <div class="cmd-head">
+              <span class="cmd-label">开启后台常驻 Web 控制台（127.0.0.1:3858）</span>
+              <span class="copy-wrap">
+                <button type="button" class="copy-btn" command="--copy" commandfor="cmd-autostart" aria-label="复制开启后台常驻命令">复制</button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+            <code class="cmd-code" id="cmd-autostart">dotcrew autostart on</code>
+          </li>
+        </ul>
+      </div>
     </section>
   </main>
 
@@ -1340,18 +1700,53 @@ button:disabled {
 (() => {
   'use strict';
 
-  const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.1';
+  const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.3';
   const isIframe = (() => {
     try { return window.parent && window.parent !== window; } catch { return false; }
   })();
+  const isWebKitBridge = Boolean(
+    window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dotcrew
+  );
+  const isWebAPI = Boolean(window.__DOTCREW_WEB_API__) && !isIframe && !isWebKitBridge;
+  const isNativeHost = Boolean(window.__DOTCREW_NATIVE_HOST__) || isWebKitBridge;
+  if (isNativeHost && document.body) {
+    document.body.classList.add('native-host');
+  }
+
+  function normalizeViewMode(raw) {
+    if (raw === 'subagent') return 'subagent';
+    if (raw === 'autoloop') return 'autoloop';
+    return null;
+  }
+
+  function readStoredViewMode() {
+    if (isIframe) return null;
+    try {
+      return normalizeViewMode(window.localStorage.getItem('dotcrew.viewMode'));
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStoredViewMode(mode) {
+    if (isIframe) return;
+    try {
+      window.localStorage.setItem('dotcrew.viewMode', mode);
+    } catch {}
+  }
 
   const state = {
     payload: null,
+    viewMode: readStoredViewMode() || 'autoloop',
+    viewModeLockedByUser: false,
     source: 'combined',
     sourceLockedByUser: false,
     selectedProject: null,
-    queueExpanded: true,
+    queueExpanded: false,
+    queueUserToggled: false,
+    cmdsExpanded: false,
     pendingCancelJobId: null,
+    pendingClearHistory: false,
     busyAction: false,
     hostDrivenTheme: false,
     hostConnected: false,
@@ -1581,6 +1976,8 @@ button:disabled {
         if (args.selected_project || args.project) {
           state.selectedProject = args.selected_project || args.project;
         }
+        const vm = normalizeViewMode(args.view_mode);
+        if (vm) state.viewMode = vm;
       } else if (msg.method === 'ui/notifications/tool-result') {
         state.receivedToolResult = true;
         const incoming = extractToolPayload(msg.params);
@@ -1613,7 +2010,7 @@ button:disabled {
 
   // --- Server / Native WKWebView / Standalone Action Dispatch ---
   async function invokeUIAction(action, extra) {
-    const args = Object.assign({ action }, extra || {});
+    const args = Object.assign({ action, view_mode: state.viewMode }, extra || {});
     if (isIframe && state.hostConnected) {
       state.busyAction = true;
       try {
@@ -1628,6 +2025,9 @@ button:disabled {
           ingestPayload(data);
           if (action === 'recover_job') showBanner('已执行只读补取，队列状态已刷新。');
           else if (action === 'cancel_job') showBanner('已取消任务并刷新队列。');
+          else if (action === 'clear_history') showBanner(`已清理 ${data.deleted_count ?? 0} 条历史记录。`);
+          else if (action === 'wake_chatgpt') showBanner('已尝试在后台唤醒 ChatGPT.app 并刷新状态。');
+          else if (action === 'request_accessibility') showBanner('已唤起系统辅助功能授权引导，授权后点击刷新即可。');
           else showBanner('');
         }
       } catch (err) {
@@ -1638,7 +2038,7 @@ button:disabled {
       return;
     }
 
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dotcrew) {
+    if (isWebKitBridge) {
       window.webkit.messageHandlers.dotcrew.postMessage(args);
       if (action === 'switch_source') {
         state.source = args.source || 'combined';
@@ -1646,6 +2046,40 @@ button:disabled {
       } else if (action === 'select_project') {
         state.selectedProject = args.project_id || null;
         render();
+      } else if (action === 'switch_view_mode') {
+        render();
+      } else if (action === 'wake_chatgpt') {
+        showBanner('已尝试在后台唤醒 ChatGPT.app 并刷新状态。');
+      } else if (action === 'request_accessibility') {
+        showBanner('已唤起系统辅助功能授权引导，授权后点击刷新即可。');
+      }
+      return;
+    }
+
+    if (isWebAPI) {
+      state.busyAction = true;
+      try {
+        const resp = await fetch('/api/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args)
+        });
+        const data = await resp.json().catch(() => null);
+        if (!resp.ok || (data && data.ok === false)) {
+          showBanner((data && (data.error_message || data.message)) || `操作失败（HTTP ${resp.status}）`, 'error');
+        } else if (data) {
+          ingestPayload(data);
+          if (action === 'recover_job') showBanner('已执行只读补取，队列状态已刷新。');
+          else if (action === 'cancel_job') showBanner('已取消任务并刷新队列。');
+          else if (action === 'clear_history') showBanner(`已清理 ${data.deleted_count ?? 0} 条历史记录。`);
+          else if (action === 'wake_chatgpt') showBanner('已尝试在后台唤醒 ChatGPT.app 并刷新状态。');
+          else if (action === 'request_accessibility') showBanner('已唤起系统辅助功能授权引导，授权后点击刷新即可。');
+          else showBanner('');
+        }
+      } catch (err) {
+        showBanner('无法连接本地 DotCrew Web 服务：' + (err && err.message ? err.message : '请确认 dotcrew web 正在运行'), 'error');
+      } finally {
+        state.busyAction = false;
       }
       return;
     }
@@ -1659,6 +2093,9 @@ button:disabled {
       state.selectedProject = args.project_id || null;
       showBanner('');
       render();
+    } else if (action === 'switch_view_mode') {
+      showBanner('');
+      render();
     } else if (action === 'refresh') {
       showBanner('静态快照预览模式：已按当前嵌入数据重新渲染。');
       render();
@@ -1668,6 +2105,14 @@ button:disabled {
       state.pendingCancelJobId = null;
       showBanner('静态预览模式已完成二次确认交互（实际取消需在实时 DotCrew 服务中执行）。');
       render();
+    } else if (action === 'clear_history') {
+      state.pendingClearHistory = false;
+      showBanner('静态预览模式已完成二次确认交互（实际清理需在实时 DotCrew 服务中执行）。');
+      render();
+    } else if (action === 'wake_chatgpt') {
+      showBanner('已尝试在后台唤醒 ChatGPT.app 并刷新状态。');
+    } else if (action === 'request_accessibility') {
+      showBanner('已唤起系统辅助功能授权引导，授权后点击刷新即可。');
     }
   }
 
@@ -1698,12 +2143,80 @@ button:disabled {
         state.source = reqSrc;
       }
     }
+    const urlModeParam = (() => {
+      if (!isWebAPI) return null;
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        return normalizeViewMode(sp.get('mode') || sp.get('view_mode'));
+      } catch { return null; }
+    })();
+    const storedMode = readStoredViewMode();
+    const incomingViewMode = normalizeViewMode(data.view_mode || raw.view_mode);
+    if (!state.viewModeLockedByUser) {
+      if (isIframe || isWebKitBridge) {
+        if (incomingViewMode) state.viewMode = incomingViewMode;
+      } else if (urlModeParam) {
+        state.viewMode = urlModeParam;
+      } else if (incomingViewMode === 'subagent') {
+        state.viewMode = 'subagent';
+      } else if (storedMode) {
+        state.viewMode = storedMode;
+      } else if (incomingViewMode) {
+        state.viewMode = incomingViewMode;
+      }
+    }
     const sel = (state.payload && state.payload.selected_project)
       || (cadence && cadence.default_clock_project_id);
     if (!state.selectedProject && sel) {
       state.selectedProject = sel;
     }
+    syncQueueExpansion();
     render();
+  }
+
+  function hasAttentionJobs() {
+    const p = state.payload || {};
+    const h = p.health || null;
+    if (h && ((h.running_count || 0) > 0 || (h.queued_count || 0) > 0 || (h.unconfirmed_count || 0) > 0)) {
+      return true;
+    }
+    return getJobs().some((j) => isActiveState(j.state) || j.state === 'unconfirmed');
+  }
+
+  function syncQueueExpansion() {
+    if (state.viewMode === 'subagent') {
+      state.queueExpanded = true;
+    } else if (!state.queueUserToggled) {
+      state.queueExpanded = hasAttentionJobs();
+    }
+  }
+
+  function setViewMode(mode, opts) {
+    const norm = normalizeViewMode(mode);
+    if (!norm) return;
+    const options = Object.assign({ emit: true, persist: true, userInitiated: true }, opts || {});
+    state.viewMode = norm;
+    if (options.userInitiated) state.viewModeLockedByUser = true;
+    if (options.persist) writeStoredViewMode(norm);
+    if (isWebAPI && window.history && typeof window.history.replaceState === 'function') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('mode', norm);
+        window.history.replaceState(null, '', url.toString());
+      } catch {}
+    }
+    if (norm === 'subagent') {
+      state.queueExpanded = true;
+    } else {
+      state.queueUserToggled = false;
+      state.queueExpanded = hasAttentionJobs();
+    }
+    const sel = document.getElementById('view-mode-select');
+    if (sel && sel.value !== norm) sel.value = norm;
+    render();
+    if (options.emit) {
+      invokeUIAction('switch_view_mode', { view_mode: norm });
+    }
   }
 
   function getCadence() {
@@ -1713,6 +2226,13 @@ button:disabled {
   function getJobs() {
     const p = state.payload || {};
     return Array.isArray(p.recent_jobs) ? p.recent_jobs : [];
+  }
+
+  function isStandbyBlocker(code) {
+    return code === 'chatgpt_window_minimized'
+      || code === 'ax_tree_not_materialized'
+      || code === 'window_not_found'
+      || code === 'no_chatgpt_window';
   }
 
   // --- Render Status Strip ---
@@ -1754,49 +2274,55 @@ button:disabled {
     if (!health) {
       dot.setAttribute('data-tone', 'neutral');
       txt.textContent = '离线复盘快照';
-    } else if (health.app_running === false) {
-      dot.setAttribute('data-tone', 'error');
-      txt.textContent = 'ChatGPT.app 未运行';
     } else {
       const bCode = health.blocker_code || '';
       const activeModel = health.active_model || (usage && usage.active_model) || '';
+      const isStandby = running === 0 && (health.app_running === false || isStandbyBlocker(bCode));
       if (health.paused) {
         dot.setAttribute('data-tone', 'warn');
         txt.textContent = '派单已暂停';
       } else if (running > 0) {
         dot.setAttribute('data-tone', 'active');
         txt.textContent = activeModel ? `执行中 · ${activeModel}` : 'ChatGPT.app 执行中';
+      } else if (bCode === 'accessibility_required') {
+        dot.setAttribute('data-tone', 'error');
+        txt.textContent = '需辅助功能权限';
+      } else if (isStandby) {
+        dot.setAttribute('data-tone', 'neutral');
+        txt.textContent = '待机 · 有任务自动唤醒';
       } else if (bCode) {
-        const isCritical = bCode === 'accessibility_required' || bCode === 'quota_exhausted';
+        const isCritical = bCode === 'quota_exhausted';
         dot.setAttribute('data-tone', isCritical ? 'error' : 'warn');
         txt.textContent = isCritical ? 'ChatGPT.app 存在阻塞' : 'ChatGPT.app 待处理';
       } else if (health.can_drive) {
         dot.setAttribute('data-tone', 'ready');
         txt.textContent = activeModel ? `已就绪 · ${activeModel}` : 'ChatGPT.app 已就绪';
       } else {
-        dot.setAttribute('data-tone', 'warn');
-        txt.textContent = 'ChatGPT.app 存在阻塞';
+        dot.setAttribute('data-tone', 'neutral');
+        txt.textContent = '待机 · 有任务自动唤醒';
       }
 
-      if (health.window_title) {
+      if (health.window_title && health.app_running !== false) {
         windowPill.textContent = `窗口：${health.window_title}`;
         windowPill.setAttribute('data-tone', 'info');
         windowPill.hidden = false;
       }
 
-      if (bCode) {
-        const labels = {
-          chatgpt_window_minimized: '窗口已最小化',
-          draft_present: '草稿待处理',
-          busy_or_draft: '草稿待处理',
-          accessibility_required: '缺少辅助功能权限',
-          ax_tree_not_materialized: 'AX 树未就绪',
-          quota_exhausted: '额度已达上限',
-          model_locked: '模型已锁定',
-          paused: '已暂停'
-        };
-        blockerPill.textContent = labels[bCode] || bCode;
-        blockerPill.setAttribute('data-tone', bCode === 'accessibility_required' ? 'error' : 'warn');
+      const actionNeededLabels = {
+        draft_present: '草稿待处理',
+        busy_or_draft: '草稿待处理',
+        accessibility_required: '需辅助功能权限',
+        quota_exhausted: '额度已达上限',
+        model_locked: '模型已锁定',
+        paused: '已暂停'
+      };
+      if (health.paused) {
+        blockerPill.textContent = '已暂停';
+        blockerPill.setAttribute('data-tone', 'warn');
+        blockerPill.hidden = false;
+      } else if (bCode && actionNeededLabels[bCode]) {
+        blockerPill.textContent = actionNeededLabels[bCode];
+        blockerPill.setAttribute('data-tone', (bCode === 'accessibility_required' || bCode === 'quota_exhausted') ? 'error' : 'warn');
         blockerPill.hidden = false;
       }
     }
@@ -1841,8 +2367,7 @@ button:disabled {
 
   // --- Client-side source filtering for standalone preview ---
   function shouldFilterLocally() {
-    return !(isIframe && state.hostConnected)
-      && !(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.dotcrew);
+    return !(isIframe && state.hostConnected) && !isWebKitBridge && !isWebAPI;
   }
 
   function isLiveProjectId(id) {
@@ -1881,8 +2406,8 @@ button:disabled {
       body.appendChild(el('div', {
         class: 'empty-note',
         text: state.source === 'live'
-          ? '当前实时队列暂无可绘制的多日时间轴；切换到「全部」或「复盘」查看历史检查点。'
-          : '暂无时间轴数据。'
+          ? '本机实时队列暂无记录；切到「Subagent · 子智能体」试发一条任务，或切回「全部」查看复盘。'
+          : '首次使用：先授予辅助功能权限，再用 dotcrew connect <agy|codex|claude|cursor> --write 接入你的 AI 工具，或切换到「Subagent · 子智能体」直接派发第一条任务。'
       }));
       return;
     }
@@ -2365,11 +2890,84 @@ button:disabled {
     body.textContent = '';
 
     if (!jobs.length) {
+      state.pendingClearHistory = false;
       body.appendChild(el('div', {
         class: 'empty-note',
         text: '当前本地 SQLite 队列暂无实时任务记录。通过 DotCrew 提交任务后，此处将实时追踪运行进度、模型降级告警，并为待核对任务提供只读结果补取。'
       }));
       return;
+    }
+
+    let prunableCount = 0;
+    let unconfirmedCount = 0;
+    for (const j of jobs) {
+      if (j.state === 'done' || j.state === 'canceled' || j.state === 'error') prunableCount++;
+      else if (j.state === 'unconfirmed') unconfirmedCount++;
+    }
+    const totalClearable = prunableCount + unconfirmedCount;
+    if (totalClearable > 0) {
+      const summaryParts = [];
+      if (prunableCount > 0) summaryParts.push(`已结束 ${prunableCount} 条`);
+      if (unconfirmedCount > 0) summaryParts.push(`待核对 ${unconfirmedCount} 条`);
+
+      const toolbarActions = [];
+      if (state.pendingClearHistory) {
+        if (prunableCount > 0) {
+          toolbarActions.push(el('button', {
+            type: 'button',
+            class: 'btn-confirm-danger',
+            id: 'btn-confirm-clear-terminal',
+            text: `确认清理已结束 (${prunableCount})`,
+            onclick: () => {
+              state.pendingClearHistory = false;
+              invokeUIAction('clear_history', { confirm: true, include_unconfirmed: false });
+            }
+          }));
+        }
+        if (unconfirmedCount > 0) {
+          toolbarActions.push(el('button', {
+            type: 'button',
+            class: prunableCount > 0 ? 'btn-cancel' : 'btn-confirm-danger',
+            id: 'btn-confirm-clear-all',
+            text: prunableCount > 0 ? `含待核对全部清理 (${totalClearable})` : `确认清理待核对 (${unconfirmedCount})`,
+            onclick: () => {
+              state.pendingClearHistory = false;
+              invokeUIAction('clear_history', { confirm: true, include_unconfirmed: true });
+            }
+          }));
+        }
+        toolbarActions.push(el('button', {
+          type: 'button',
+          class: 'util-btn',
+          text: '取消',
+          onclick: () => {
+            state.pendingClearHistory = false;
+            renderQueue();
+          }
+        }));
+      } else {
+        toolbarActions.push(el('button', {
+          type: 'button',
+          class: 'util-btn',
+          id: 'btn-clear-history',
+          'aria-label': '清理已结束的历史任务记录',
+          text: '一键清理历史',
+          onclick: () => {
+            state.pendingClearHistory = true;
+            renderQueue();
+            const focusTarget = document.getElementById('btn-confirm-clear-terminal')
+              || document.getElementById('btn-confirm-clear-all');
+            if (focusTarget) focusTarget.focus();
+          }
+        }));
+      }
+
+      body.appendChild(el('div', { class: 'queue-toolbar tabular' }, [
+        el('span', { text: summaryParts.join(' · ') }),
+        el('div', { class: 'queue-toolbar-actions' }, toolbarActions)
+      ]));
+    } else {
+      state.pendingClearHistory = false;
     }
 
     const ul = el('ul', { class: 'job-list', role: 'list' });
@@ -2472,74 +3070,452 @@ button:disabled {
     body.appendChild(ul);
   }
 
+  // --- Subagent Mode Overview (100% real health / usage / sol_instant_rounds, zero technical jargon) ---
+  function renderSubagentOverview() {
+    const grid = document.getElementById('subagent-grid');
+    const span = document.getElementById('subagent-span');
+    if (!grid) return;
+    grid.textContent = '';
+
+    const p = state.payload || {};
+    const health = p.health || null;
+    const usage = p.usage || (health && health.quota) || null;
+    const cadence = getCadence();
+    const solRounds = Number(cadence && cadence.sol_instant_rounds) || 0;
+    const bCode = (health && health.blocker_code) || '';
+
+    // 1. Target ChatGPT.app live channel (calm consumer Chinese, zero AX jargon)
+    let chVal = '离线快照';
+    let chTone = 'neutral';
+    let chDetail = '连接本地服务后将实时显示通道状态';
+    if (health) {
+      if (health.app_running === false) {
+        chVal = '等待 ChatGPT.app 启动';
+        chTone = 'neutral';
+        chDetail = '派发任务时将自动在后台启动本机客户端';
+      } else if (bCode === 'accessibility_required') {
+        chVal = '等待辅助功能授权';
+        chTone = 'error';
+        chDetail = '授权完成后即可自动接通实时调度通道';
+      } else if (health.web_area_reached && !isStandbyBlocker(bCode)) {
+        const modeLabel = health.mode === 'dot' ? 'Dot 模式' : (health.mode === 'chatgpt' ? 'ChatGPT 模式' : '已连接');
+        chVal = '已连接 · 实时通道就绪';
+        chTone = 'ready';
+        const parts = [modeLabel];
+        if (health.window_title) parts.push(`窗口 ${health.window_title}`);
+        if (health.active_model) parts.push(`当前模型 ${health.active_model}`);
+        chDetail = parts.join(' · ');
+      } else {
+        chVal = '后台待机 · 有任务自动唤醒';
+        chTone = 'neutral';
+        chDetail = health.window_title
+          ? `目标窗口 ${health.window_title} · 收到任务自动展开`
+          : '窗口当前最小化，收到任务时自动展开并执行';
+      }
+    }
+
+    // 2. GPT-6.2 Sol (Instant) free fast-lane
+    const models = (usage && Array.isArray(usage.models)) ? usage.models : [];
+    const availModels = models.filter((m) => m && m.state === 'available').map((m) => m.name).filter(Boolean);
+    const lockedModels = models.filter((m) => m && m.state === 'locked').map((m) => m.name).filter(Boolean);
+    const solEntry = models.find((m) => {
+      const s = String((m && (m.slug || m.name)) || '').toLowerCase();
+      return s.includes('sol') || s.includes('instant');
+    });
+    let solVal = 'GPT-6.2 Sol Instant';
+    let solTone = 'ready';
+    let solDetail = solRounds > 0 ? `累计完成 ${solRounds} 轮` : '0 轮（随时可用 --sol 直发）';
+    if (solEntry) {
+      if (solEntry.state === 'available') {
+        solVal = `${solEntry.name} · 可用`;
+        solTone = 'ready';
+      } else if (solEntry.state === 'locked') {
+        solVal = `${solEntry.name} · 已锁定`;
+        solTone = 'warn';
+      }
+    } else if (usage && usage.upgrade_required) {
+      solVal = '需检查订阅状态';
+      solTone = 'error';
+    } else if (solRounds > 0) {
+      solVal = `免费快道 · 已跑 ${solRounds} 轮`;
+      solTone = 'ready';
+      solDetail = '可通过 dotcrew submit --sol 免费调度';
+    }
+
+    // 3. Quota / locked models / reset time
+    let qVal = '未读取到额度受限';
+    let qTone = 'neutral';
+    let qDetail = availModels.length ? `可用：${availModels.slice(0, 3).join('、')}` : '点击刷新以同步当前模型列表';
+    if (usage) {
+      const reset = usage.reset_at_raw || '';
+      if (usage.exhausted && !usage.upgrade_required && availModels.length > 0) {
+        qVal = `高级模型受限 · ${availModels[0]} 可用`;
+        qTone = 'warn';
+        qDetail = reset ? `恢复时间：${reset}` : `锁定：${lockedModels.slice(0, 3).join('、') || '高级档'}`;
+      } else if (usage.exhausted || usage.upgrade_required) {
+        qVal = reset ? `额度耗尽（${reset}）` : '额度耗尽';
+        qTone = 'error';
+        qDetail = usage.banner_text || (lockedModels.length ? `已锁定：${lockedModels.slice(0, 3).join('、')}` : '请等待恢复或切换可用档位');
+      } else if (lockedModels.length > 0) {
+        qVal = `已锁定 ${lockedModels.length} 个模型`;
+        qTone = 'warn';
+        qDetail = `锁定：${lockedModels.slice(0, 3).join('、')}${reset ? ` · ${reset}` : ''}`;
+      } else if (availModels.length > 0) {
+        qVal = `额度正常（${availModels.length} 个可用）`;
+        qTone = 'ready';
+        qDetail = availModels.slice(0, 3).join('、');
+      }
+    }
+
+    // 4. Blocker & readiness (calm human copy + 1-click wake / auth button)
+    let bVal = '离线快照';
+    let bTone = 'neutral';
+    let bDetail = '未读取实时探针数据';
+    let bAction = null;
+    if (health) {
+      if (health.paused) {
+        bVal = '派单已暂停';
+        bTone = 'warn';
+        bDetail = '可在菜单栏恢复派单，队列记录完整保留';
+      } else if (bCode === 'accessibility_required') {
+        bVal = '需授予辅助功能权限';
+        bTone = 'error';
+        bDetail = '正式签名版一次授权永久有效；若旧版升级后开关仍亮，先点「-」移除再重新勾选';
+        bAction = {
+          id: 'btn-request-ax',
+          cls: 'subagent-cta',
+          label: '一键授权',
+          aria: '唤起系统辅助功能权限引导',
+          run: () => invokeUIAction('request_accessibility', { open_settings: true })
+        };
+      } else if (health.app_running === false) {
+        bVal = '等待启动 · 自动拉起';
+        bTone = 'neutral';
+        bDetail = '派发任务时会自动启动本机 ChatGPT.app';
+        bAction = {
+          id: 'btn-wake-chatgpt',
+          cls: 'subagent-wake-btn',
+          label: '立即启动',
+          aria: '立即在后台启动 ChatGPT.app',
+          run: () => invokeUIAction('wake_chatgpt')
+        };
+      } else if (isStandbyBlocker(bCode)) {
+        bVal = '后台待机 · 自动唤醒';
+        bTone = 'neutral';
+        bDetail = '窗口当前最小化，收到任务时将自动在后台展开并执行';
+        bAction = {
+          id: 'btn-wake-chatgpt',
+          cls: 'subagent-wake-btn',
+          label: '立即唤醒',
+          aria: '立即在后台唤醒 ChatGPT.app 窗口',
+          run: () => invokeUIAction('wake_chatgpt')
+        };
+      } else if (bCode === 'draft_present' || bCode === 'busy_or_draft') {
+        bVal = '输入框有未发送草稿';
+        bTone = 'warn';
+        bDetail = '草稿保护生效中，请先在 ChatGPT.app 处理或发送草稿后再派单';
+      } else if (bCode === 'quota_exhausted') {
+        bVal = '额度已达上限';
+        bTone = 'error';
+        bDetail = '当前模型额度已用尽，可等待恢复或改用免费 GPT-6.2 Sol 快道';
+      } else if (bCode === 'model_locked') {
+        bVal = '目标模型已锁定';
+        bTone = 'warn';
+        bDetail = '当前选定模型受限，可切换可用档位或改用免费 Sol 快道';
+      } else if (bCode) {
+        bVal = '等待处理';
+        bTone = 'warn';
+        bDetail = '请检查本机 ChatGPT.app 窗口状态后点击刷新';
+      } else if (health.can_drive) {
+        bVal = '已就绪 · 可直接派单';
+        bTone = 'ready';
+        bDetail = '后台零 Token 监听与草稿保护均已开启';
+      } else {
+        bVal = '后台待机 · 自动唤醒';
+        bTone = 'neutral';
+        bDetail = '窗口当前最小化，收到任务时将自动在后台展开并执行';
+        bAction = {
+          id: 'btn-wake-chatgpt',
+          cls: 'subagent-wake-btn',
+          label: '立即唤醒',
+          aria: '立即在后台唤醒 ChatGPT.app 窗口',
+          run: () => invokeUIAction('wake_chatgpt')
+        };
+      }
+    }
+
+    if (span) {
+      if (!health) span.textContent = '离线快照';
+      else if (bCode === 'accessibility_required') span.textContent = '等待授权';
+      else if (health.app_running === false || isStandbyBlocker(bCode)) span.textContent = '后台待机';
+      else span.textContent = 'ChatGPT.app 在线';
+    }
+
+    const cells = [
+      { k: '目标通道 · ChatGPT.app', v: chVal, tone: chTone, d: chDetail },
+      { k: 'GPT-6.2 Sol 免费快道', v: solVal, tone: solTone, d: solDetail },
+      { k: '额度与模型锁定', v: qVal, tone: qTone, d: qDetail },
+      { k: '就绪与唤醒', v: bVal, tone: bTone, d: bDetail, action: bAction }
+    ];
+
+    cells.forEach((c) => {
+      const children = [
+        el('p', { class: 'subagent-k', text: c.k }),
+        el('p', { class: 'subagent-v', 'data-tone': c.tone, text: c.v }),
+        el('p', { class: 'subagent-d', text: c.d })
+      ];
+      if (c.action) {
+        children.push(el('div', { class: 'subagent-actions' }, el('button', {
+          type: 'button',
+          class: c.action.cls,
+          id: c.action.id,
+          'aria-label': c.action.aria,
+          text: c.action.label,
+          onclick: c.action.run
+        })));
+      }
+      grid.appendChild(el('div', { class: 'subagent-cell' }, children));
+    });
+  }
+
   // --- Footer ---
   function renderFooter(cadence) {
     const foot = document.getElementById('sheet-footer');
+    foot.textContent = '';
     const tz = formatTimezone(cadence && cadence.timezone_label);
     const note = cadence && cadence.footer_note;
-    if (note) {
-      foot.textContent = note;
+    if (state.viewMode === 'subagent') {
+      foot.appendChild(document.createTextNode('仅切换前台视图焦点 · 后台 AutoLoop 与 Subagent 双引擎始终同步在线'));
+      if (note) {
+        foot.appendChild(el('span', { class: 'foot-engine-note', text: note }));
+      }
     } else {
-      foot.textContent = `数据来源：DotCrew 本地队列与检查点记录（${tz}），跨度含轮间等待。`;
+      foot.appendChild(document.createTextNode(
+        note || `数据来源：DotCrew 本地队列与检查点记录（${tz}），跨度含轮间等待。`
+      ));
+      foot.appendChild(el('span', {
+        class: 'foot-engine-note',
+        text: '仅切换前台视图焦点 · 后台 AutoLoop 与 Subagent 双引擎始终同步在线'
+      }));
     }
   }
 
   // --- Top-level Render ---
   function render() {
     const cadence = getCadence();
+    const isSubagent = state.viewMode === 'subagent';
+    const eyebrowEl = document.getElementById('mast-eyebrow');
     const titleEl = document.getElementById('page-title');
     const subEl = document.getElementById('page-subtitle');
+    const modeSel = document.getElementById('view-mode-select');
+    const srcGroup = document.getElementById('source-seg-group');
+    const secSubOverview = document.getElementById('sec-subagent-overview');
+    const secSubCmds = document.getElementById('sec-subagent-cmds');
+    const secTl = document.getElementById('sec-timeline');
+    const secClock = document.getElementById('sec-clock');
+    const secRhythm = document.getElementById('sec-rhythm');
+    const queueHeadText = document.getElementById('queue-heading-text');
 
-    titleEl.textContent = (cadence && cadence.title) || 'DotCrew 持续时长与轮次复盘';
-    subEl.textContent = (cadence && cadence.subtitle) || '跨周期多任务检查点与本地队列实时观测';
+    if (modeSel && modeSel.value !== state.viewMode) {
+      modeSel.value = state.viewMode;
+    }
+
+    if (isSubagent) {
+      if (eyebrowEl) eyebrowEl.textContent = 'DOTCREW · SUBAGENT CONSOLE';
+      titleEl.textContent = 'DotCrew 子智能体调度台';
+      subEl.textContent = '通过原生 AX + MCP 反向驱动本机 ChatGPT.app，含免费 GPT-6.2 Sol Instant 快道';
+      if (queueHeadText) queueHeadText.textContent = '实时队列与恢复区';
+    } else {
+      if (eyebrowEl) eyebrowEl.textContent = 'AUTOLOOP · CADENCE AUDIT';
+      titleEl.textContent = (cadence && cadence.title) || 'DotCrew 持续时长与轮次复盘';
+      subEl.textContent = (cadence && cadence.subtitle) || '跨周期多任务检查点与本地队列实时观测';
+      if (queueHeadText) queueHeadText.textContent = 'D · 实时队列与恢复区';
+    }
+
+    if (srcGroup) srcGroup.hidden = isSubagent;
+    if (secSubOverview) secSubOverview.hidden = !isSubagent;
+    if (secSubCmds) secSubCmds.hidden = !isSubagent;
+    if (secTl) secTl.hidden = isSubagent;
+    if (secClock) secClock.hidden = isSubagent;
+    if (secRhythm) secRhythm.hidden = isSubagent;
 
     renderStatus();
-    renderTimeline(cadence);
-    renderClock(cadence);
-    renderRhythm(cadence);
+    if (isSubagent) {
+      renderSubagentOverview();
+    } else {
+      renderTimeline(cadence);
+      renderClock(cadence);
+      renderRhythm(cadence);
+    }
     renderQueue();
     renderFooter(cadence);
     reportSize();
   }
 
+  // --- Copy Button Helper (Invoker Commands + click fallback + VoiceOver repeat dedup) ---
+  const copyTimers = new WeakMap();
+  let lastCopyAnnouncement = '';
+
+  function legacyCopy(text) {
+    const previousFocus = document.activeElement;
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+    document.body.appendChild(field);
+    field.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      field.remove();
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function reportCopy(button, ok) {
+    const tip = button.nextElementSibling;
+    clearTimeout(copyTimers.get(button));
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    if (tip) {
+      tip.removeAttribute('data-failed');
+      tip.textContent = '';
+    }
+    let msg = ok ? '已复制' : '复制失败';
+    if (msg === lastCopyAnnouncement) msg += '\u00A0';
+    lastCopyAnnouncement = msg;
+    button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+    if (tip) {
+      if (!ok) tip.setAttribute('data-failed', '');
+      requestAnimationFrame(() => { tip.textContent = msg; });
+    }
+    copyTimers.set(button, setTimeout(() => {
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      if (tip) {
+        tip.removeAttribute('data-failed');
+        tip.textContent = '';
+      }
+    }, 2000));
+  }
+
+  async function runCopy(button, target) {
+    const text = target ? (target.textContent || '').trim() : '';
+    if (!text) return;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        reportCopy(button, true);
+        return;
+      }
+      throw new Error('clipboard_unavailable');
+    } catch {
+      const ok = legacyCopy(text);
+      reportCopy(button, ok);
+    }
+  }
+
+  if ('CommandEvent' in window) {
+    document.addEventListener('command', (event) => {
+      if (event.command === '--copy' && event.source && event.target) {
+        runCopy(event.source, event.target);
+      }
+    }, true);
+  } else {
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented) return;
+      const btn = event.target && event.target.closest ? event.target.closest('button[command="--copy"]') : null;
+      if (!btn) return;
+      const targetId = btn.getAttribute('commandfor');
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (target) runCopy(btn, target);
+    });
+  }
+
   // --- Static Controls ---
+  const viewModeSelect = document.getElementById('view-mode-select');
+  if (viewModeSelect) {
+    viewModeSelect.addEventListener('change', () => {
+      setViewMode(viewModeSelect.value, { emit: true, persist: true, userInitiated: true });
+    });
+  }
+
   document.querySelectorAll('.seg-btn[data-source]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.sourceLockedByUser = true;
       state.source = btn.getAttribute('data-source');
-      invokeUIAction('switch_source', { source: state.source });
+      invokeUIAction('switch_source', { source: state.source, view_mode: state.viewMode });
     });
   });
 
   document.getElementById('btn-refresh').addEventListener('click', () => {
     invokeUIAction('refresh', {
       source: state.source,
-      selected_project: state.selectedProject
+      selected_project: state.selectedProject,
+      view_mode: state.viewMode
     });
   });
 
   document.getElementById('queue-toggle').addEventListener('click', () => {
+    state.queueUserToggled = true;
     state.queueExpanded = !state.queueExpanded;
     renderQueue();
     reportSize();
   });
 
+  const cmdsToggle = document.getElementById('cmds-toggle');
+  if (cmdsToggle) {
+    cmdsToggle.addEventListener('click', () => {
+      state.cmdsExpanded = !state.cmdsExpanded;
+      const cmdsBody = document.getElementById('cmds-body');
+      const cmdsArrow = document.getElementById('cmds-arrow');
+      cmdsToggle.setAttribute('aria-expanded', state.cmdsExpanded ? 'true' : 'false');
+      if (cmdsBody) cmdsBody.hidden = !state.cmdsExpanded;
+      if (cmdsArrow) cmdsArrow.textContent = state.cmdsExpanded ? '收起' : '展开';
+      reportSize();
+    });
+  }
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.pendingCancelJobId) {
+    if (e.key === 'Escape' && (state.pendingCancelJobId || state.pendingClearHistory)) {
       state.pendingCancelJobId = null;
+      state.pendingClearHistory = false;
       renderQueue();
     }
   });
 
-  // Live update hook for macOS WKWebView
+  // Live update hooks for macOS WKWebView
   window.__DOTCREW_UPDATE__ = (payload) => ingestPayload(payload);
+  window.__DOTCREW_SET_VIEW_MODE__ = (mode) => setViewMode(mode, { emit: false, persist: true, userInitiated: true });
 
   // Initial render
   applyTheme(state.themeOverride);
   if (window.__DOTCREW_INITIAL_DATA__) {
     ingestPayload(window.__DOTCREW_INITIAL_DATA__);
   } else {
+    syncQueueExpansion();
     render();
+  }
+
+  // Gentle live polling in loopback Web Console mode (zero polling when tab hidden or dialog active)
+  if (isWebAPI) {
+    setInterval(async () => {
+      if (document.hidden || state.busyAction || state.pendingCancelJobId || state.pendingClearHistory) return;
+      try {
+        const qs = new URLSearchParams();
+        qs.set('view_mode', state.viewMode);
+        qs.set('source', state.source);
+        if (state.selectedProject) qs.set('project', state.selectedProject);
+        const resp = await fetch('/api/dashboard?' + qs.toString(), { cache: 'no-store' });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data && typeof data === 'object') ingestPayload(data);
+      } catch {}
+    }, 5000);
   }
 })();
 </script>

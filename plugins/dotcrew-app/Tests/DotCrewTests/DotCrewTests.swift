@@ -13,6 +13,7 @@ private final class MockDotAXDriver: DotAXDriving {
   var replyHandler: ((String?, String?, Int32?) throws -> DotReplySnapshot)?
   var recoverHandler: ((String?, String, Bool, String?, Int32?) throws -> DotRecoveryResult)?
   var stopHandler: ((String?, String?, Int32?) throws -> DotReplySnapshot)?
+  var wakeHandler: ((String?, Int32?) throws -> Bool)?
 
   private var _probeCalls = 0
   private var _quotaCalls = 0
@@ -20,6 +21,7 @@ private final class MockDotAXDriver: DotAXDriving {
   private var _replyCalls = 0
   private var _recoverCalls = 0
   private var _stopCalls = 0
+  private var _wakeCalls = 0
   private var _sentRequests: [JobRequest] = []
   private var _lastRecoverAllowSwitch: Bool?
 
@@ -29,6 +31,7 @@ private final class MockDotAXDriver: DotAXDriving {
   var replyCalls: Int { lock.withLock { _replyCalls } }
   var recoverCalls: Int { lock.withLock { _recoverCalls } }
   var stopCalls: Int { lock.withLock { _stopCalls } }
+  var wakeCalls: Int { lock.withLock { _wakeCalls } }
   var sentRequests: [JobRequest] { lock.withLock { _sentRequests } }
   var lastRecoverAllowSwitch: Bool? { lock.withLock { _lastRecoverAllowSwitch } }
 
@@ -165,6 +168,14 @@ private final class MockDotAXDriver: DotAXDriving {
       actualModel: defaultQuota.activeModel,
       quota: defaultQuota
     )
+  }
+
+  func wakeOrUnminimizeTarget(windowTitleHint: String?, pidHint: Int32?) throws -> Bool {
+    lock.withLock { _wakeCalls += 1 }
+    if let handler = wakeHandler {
+      return try handler(windowTitleHint, pidHint)
+    }
+    return true
   }
 }
 
@@ -1013,7 +1024,7 @@ final class DotCrewTests: XCTestCase {
     let service = DotCrewService(store: store, driver: driver, paths: paths)
     let server = DotCrewMCPServer(service: service)
 
-    // 1. initialize -> DotCrew v0.2.1 with tools + resources capabilities
+    // 1. initialize -> DotCrew v0.2.3 with tools + resources capabilities
     let initLine = try XCTUnwrap(
       server.handleLine(
         #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test"}}}"#
@@ -1024,7 +1035,7 @@ final class DotCrewTests: XCTestCase {
     XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-11-25")
     let serverInfo = try XCTUnwrap(initResult["serverInfo"] as? [String: Any])
     XCTAssertEqual(serverInfo["name"] as? String, "dotcrew")
-    XCTAssertEqual(serverInfo["version"] as? String, "0.2.1")
+    XCTAssertEqual(serverInfo["version"] as? String, "0.2.3")
     let capabilities = try XCTUnwrap(initResult["capabilities"] as? [String: Any])
     XCTAssertNotNil(capabilities["tools"])
     XCTAssertNotNil(capabilities["resources"])
@@ -1698,7 +1709,7 @@ final class DotCrewTests: XCTestCase {
     // 3. open_dotcrew_panel with empty {} arguments returns full DotCrewDashboardPayload
     let openPanel = try callTool(104, name: "open_dotcrew_panel", arguments: [:])
     XCTAssertFalse(openPanel.isError)
-    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.1")
+    XCTAssertEqual(openPanel.structured["version"] as? String, "0.2.3")
     XCTAssertNotNil(openPanel.structured["health"] as? [String: Any])
     XCTAssertNotNil(openPanel.structured["usage"] as? [String: Any])
     let panelCadence = try XCTUnwrap(openPanel.structured["cadence"] as? [String: Any])
@@ -2035,5 +2046,537 @@ final class DotCrewTests: XCTestCase {
     nowTS = 9006.0
     _ = scheduler.tick()
     XCTAssertEqual(sendAttempts, 2)
+  }
+
+  // MARK: - 12. v0.2.2: Dual-Mode (AutoLoop & Subagent) Contract, MCP Tools & Standalone HTML
+
+  func testDotCrewViewModeSerializationAndBackwardsCompatiblePayloadDecode() throws {
+    let paths = try makeTempPaths(name: "v022-view-mode-codable")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths)
+
+    XCTAssertEqual(DotCrewInfo.version, "0.2.3")
+    XCTAssertEqual(DotCrewViewMode.autoloop.rawValue, "autoloop")
+    XCTAssertEqual(DotCrewViewMode.subagent.rawValue, "subagent")
+    XCTAssertEqual(Set(DotCrewViewMode.allCases), [.autoloop, .subagent])
+
+    // Default payload uses .autoloop
+    let defaultPayload = try service.dashboardPayload(
+      reportPath: evidenceReportURL().path,
+      source: .reportJSON
+    )
+    XCTAssertEqual(defaultPayload.version, "0.2.3")
+    XCTAssertEqual(defaultPayload.viewMode, .autoloop)
+
+    // Explicit .subagent round-trips with snake_case "view_mode": "subagent"
+    let subagentPayload = try service.dashboardPayload(
+      reportPath: evidenceReportURL().path,
+      source: .reportJSON,
+      viewMode: .subagent
+    )
+    XCTAssertEqual(subagentPayload.viewMode, .subagent)
+
+    let encodedData = try JSONEncoder().encode(subagentPayload)
+    let encodedObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: encodedData) as? [String: Any]
+    )
+    XCTAssertEqual(encodedObj["view_mode"] as? String, "subagent")
+
+    let decodedSubagent = try JSONDecoder().decode(DotCrewDashboardPayload.self, from: encodedData)
+    XCTAssertEqual(decodedSubagent.viewMode, .subagent)
+    XCTAssertEqual(decodedSubagent.version, "0.2.3")
+
+    // Backwards-compatible decode: legacy JSON missing "view_mode" defaults to .autoloop
+    var legacyObj = encodedObj
+    legacyObj.removeValue(forKey: "view_mode")
+    let legacyData = try JSONSerialization.data(withJSONObject: legacyObj)
+    let decodedLegacy = try JSONDecoder().decode(DotCrewDashboardPayload.self, from: legacyData)
+    XCTAssertEqual(decodedLegacy.viewMode, .autoloop)
+  }
+
+  func testMCPDualModeOpenPanelSwitchViewModeAndStandaloneHTML() throws {
+    let paths = try makeTempPaths(name: "v022-mcp-dual-mode")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let settings = DotCrewSettings(reportPath: evidenceReportURL().path)
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+    let server = DotCrewMCPServer(service: service)
+
+    func callTool(_ id: Int, name: String, arguments: [String: Any]) throws -> (
+      structured: [String: Any], isError: Bool
+    ) {
+      let req: [String: Any] = [
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": ["name": name, "arguments": arguments],
+      ]
+      let line = try XCTUnwrap(server.handleLine(try DotJSON.format(req, pretty: false)))
+      let obj = try parseJSONObject(line)
+      let result = try XCTUnwrap(obj["result"] as? [String: Any])
+      let structured = try XCTUnwrap(result["structuredContent"] as? [String: Any])
+      let isError = (result["isError"] as? Bool) ?? false
+      return (structured, isError)
+    }
+
+    // 1. Verify tools/list exposes view_mode & switch_view_mode schema contracts
+    let listLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":200,"method":"tools/list"}"#))
+    let listResult = try XCTUnwrap((try parseJSONObject(listLine))["result"] as? [String: Any])
+    let tools = try XCTUnwrap(listResult["tools"] as? [[String: Any]])
+
+    let openTool = try XCTUnwrap(tools.first { ($0["name"] as? String) == "open_dotcrew_panel" })
+    let openProps = try XCTUnwrap(
+      (openTool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
+    )
+    let openViewModeEnum = try XCTUnwrap((openProps["view_mode"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertEqual(openViewModeEnum, ["autoloop", "subagent"])
+
+    let uiActionTool = try XCTUnwrap(tools.first { ($0["name"] as? String) == "dotcrew_ui_action" })
+    let uiActionProps = try XCTUnwrap(
+      (uiActionTool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
+    )
+    let actionEnum = try XCTUnwrap((uiActionProps["action"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertTrue(actionEnum.contains("switch_view_mode"))
+    let actionViewModeEnum = try XCTUnwrap(
+      (uiActionProps["view_mode"] as? [String: Any])?["enum"] as? [String]
+    )
+    XCTAssertEqual(actionViewModeEnum, ["autoloop", "subagent"])
+
+    // 2. open_dotcrew_panel({}) defaults to autoloop
+    let openDefault = try callTool(201, name: "open_dotcrew_panel", arguments: [:])
+    XCTAssertFalse(openDefault.isError)
+    XCTAssertEqual(openDefault.structured["version"] as? String, "0.2.3")
+    XCTAssertEqual(openDefault.structured["view_mode"] as? String, "autoloop")
+
+    // 3. open_dotcrew_panel(view_mode: "subagent") returns subagent mode
+    let openSubagent = try callTool(
+      202,
+      name: "open_dotcrew_panel",
+      arguments: ["view_mode": "subagent"]
+    )
+    XCTAssertFalse(openSubagent.isError)
+    XCTAssertEqual(openSubagent.structured["view_mode"] as? String, "subagent")
+
+    // 4. dotcrew_ui_action(action: "switch_view_mode", view_mode: "subagent")
+    let switchSub = try callTool(
+      203,
+      name: "dotcrew_ui_action",
+      arguments: ["action": "switch_view_mode", "view_mode": "subagent"]
+    )
+    XCTAssertFalse(switchSub.isError)
+    XCTAssertEqual(switchSub.structured["ok"] as? Bool, true)
+    XCTAssertEqual(switchSub.structured["action"] as? String, "switch_view_mode")
+    XCTAssertEqual(switchSub.structured["view_mode"] as? String, "subagent")
+    let subDash = try XCTUnwrap(switchSub.structured["dashboard"] as? [String: Any])
+    XCTAssertEqual(subDash["view_mode"] as? String, "subagent")
+
+    // 5. Switch back to autoloop + propagate view_mode on refresh
+    let switchAuto = try callTool(
+      204,
+      name: "dotcrew_ui_action",
+      arguments: ["action": "switch_view_mode", "view_mode": "autoloop"]
+    )
+    XCTAssertFalse(switchAuto.isError)
+    XCTAssertEqual(switchAuto.structured["view_mode"] as? String, "autoloop")
+
+    let refreshSub = try callTool(
+      205,
+      name: "dotcrew_ui_action",
+      arguments: ["action": "refresh", "view_mode": "subagent"]
+    )
+    XCTAssertFalse(refreshSub.isError)
+    let refreshDash = try XCTUnwrap(refreshSub.structured["dashboard"] as? [String: Any])
+    XCTAssertEqual(refreshDash["view_mode"] as? String, "subagent")
+
+    // 6. Invalid view_mode rejected cleanly
+    let invalidSwitch = try callTool(
+      206,
+      name: "dotcrew_ui_action",
+      arguments: ["action": "switch_view_mode", "view_mode": "invalid_mode"]
+    )
+    XCTAssertTrue(invalidSwitch.isError)
+    XCTAssertEqual(invalidSwitch.structured["error_code"] as? String, "invalid_view_mode")
+
+    // 7. Standalone HTML contains #view-mode-select, #sec-subagent-overview, and window.__DOTCREW_SET_VIEW_MODE__
+    let subPayload = try service.dashboardPayload(
+      reportPath: evidenceReportURL().path,
+      source: .combined,
+      viewMode: .subagent
+    )
+    let html = try MCPAppUI.renderStandaloneHTML(payload: subPayload)
+    XCTAssertTrue(html.contains("id=\"view-mode-select\""), "Missing #view-mode-select dropdown")
+    XCTAssertTrue(html.contains("id=\"sec-subagent-overview\""), "Missing #sec-subagent-overview")
+    XCTAssertTrue(
+      html.contains("window.__DOTCREW_SET_VIEW_MODE__"),
+      "Missing window.__DOTCREW_SET_VIEW_MODE__ bridge hook"
+    )
+    XCTAssertTrue(html.contains("\"view_mode\":\"subagent\""))
+    XCTAssertTrue(html.contains("0.2.3"))
+  }
+
+  func testWebConsoleServerLiveEndpointsNativeHostAndCSRFGuard() throws {
+    let paths = try makeTempPaths(name: "v022-web-console")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let settings = DotCrewSettings(reportPath: evidenceReportURL().path)
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+
+    // 1. Verify nativeHost flag injects deduplication marker for macOS WKWebView
+    let payload = try service.dashboardPayload(
+      reportPath: evidenceReportURL().path,
+      source: .combined,
+      viewMode: .autoloop
+    )
+    let nativeHTML = try MCPAppUI.renderStandaloneHTML(
+      version: DotCrewInfo.version,
+      payload: payload,
+      webAPI: false,
+      nativeHost: true
+    )
+    XCTAssertTrue(nativeHTML.contains("window.__DOTCREW_NATIVE_HOST__ = true;"))
+    XCTAssertTrue(nativeHTML.contains("window.__DOTCREW_WEB_API__ = false;"))
+    XCTAssertTrue(nativeHTML.contains("body.native-host .mode-switcher"))
+
+    // 2. Start loopback DotCrewWebServer on an ephemeral port (`port: 0`)
+    let webServer = DotCrewWebServer(
+      service: service,
+      port: 0,
+      defaultReportPath: evidenceReportURL().path
+    )
+    let port = try webServer.start()
+    defer { webServer.stop() }
+    XCTAssertGreaterThan(port, 0)
+
+    func request(
+      method: String,
+      path: String,
+      body: Data? = nil,
+      headers: [String: String] = [:]
+    ) throws -> (status: Int, headers: [String: String], body: Data) {
+      let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))
+      var req = URLRequest(url: url, timeoutInterval: 5.0)
+      req.httpMethod = method
+      req.httpBody = body
+      for (k, v) in headers {
+        req.setValue(v, forHTTPHeaderField: k)
+      }
+      final class ResultBox: @unchecked Sendable {
+        var response: HTTPURLResponse?
+        var data: Data = Data()
+        var error: Error?
+      }
+      let box = ResultBox()
+      let sem = DispatchSemaphore(value: 0)
+      let config = URLSessionConfiguration.ephemeral
+      let session = URLSession(configuration: config)
+      defer { session.invalidateAndCancel() }
+      session.dataTask(with: req) { data, resp, err in
+        box.data = data ?? Data()
+        box.response = resp as? HTTPURLResponse
+        box.error = err
+        sem.signal()
+      }.resume()
+      XCTAssertEqual(sem.wait(timeout: .now() + 6.0), .success, "Timed out on \(method) \(path)")
+      if let err = box.error { throw err }
+      let http = try XCTUnwrap(box.response)
+      var lowerHeaders: [String: String] = [:]
+      for (k, v) in http.allHeaderFields {
+        lowerHeaders[String(describing: k).lowercased()] = String(describing: v)
+      }
+      return (http.statusCode, lowerHeaders, box.data)
+    }
+
+    // GET /
+    let rootRes = try request(method: "GET", path: "/")
+    XCTAssertEqual(rootRes.status, 200)
+    let rootHTML = String(decoding: rootRes.body, as: UTF8.self)
+    XCTAssertTrue(rootHTML.contains("window.__DOTCREW_WEB_API__ = true;"))
+    XCTAssertTrue(rootHTML.contains("window.__DOTCREW_NATIVE_HOST__ = false;"))
+    XCTAssertTrue(rootHTML.contains("id=\"view-mode-select\""))
+    XCTAssertTrue((rootRes.headers["content-security-policy"] ?? "").contains("connect-src 'self'"))
+
+    // GET /?mode=subagent
+    let subRes = try request(method: "GET", path: "/?mode=subagent")
+    XCTAssertEqual(subRes.status, 200)
+    let subHTML = String(decoding: subRes.body, as: UTF8.self)
+    XCTAssertTrue(subHTML.contains("\"view_mode\":\"subagent\""))
+
+    // GET /api/health
+    let healthRes = try request(method: "GET", path: "/api/health")
+    XCTAssertEqual(healthRes.status, 200)
+    let healthObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: healthRes.body) as? [String: Any]
+    )
+    XCTAssertEqual(healthObj["ok"] as? Bool, true)
+    XCTAssertEqual(healthObj["version"] as? String, "0.2.3")
+    XCTAssertEqual(healthObj["port"] as? Int, Int(port))
+
+    // GET /api/dashboard?view_mode=subagent
+    let dashRes = try request(method: "GET", path: "/api/dashboard?view_mode=subagent")
+    XCTAssertEqual(dashRes.status, 200)
+    let dashObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: dashRes.body) as? [String: Any]
+    )
+    XCTAssertEqual(dashObj["view_mode"] as? String, "subagent")
+
+    // POST /api/action (valid same-origin loopback)
+    let actionBody = Data(#"{"action":"switch_view_mode","view_mode":"subagent"}"#.utf8)
+    let actionRes = try request(
+      method: "POST",
+      path: "/api/action",
+      body: actionBody,
+      headers: [
+        "Content-Type": "application/json",
+        "Origin": "http://127.0.0.1:\(port)",
+      ]
+    )
+    XCTAssertEqual(actionRes.status, 200)
+    let actionObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: actionRes.body) as? [String: Any]
+    )
+    XCTAssertEqual(actionObj["ok"] as? Bool, true)
+    XCTAssertEqual(actionObj["view_mode"] as? String, "subagent")
+
+    // POST /api/action (cross-site Origin rejected with 403)
+    let csrfRes = try request(
+      method: "POST",
+      path: "/api/action",
+      body: actionBody,
+      headers: [
+        "Content-Type": "application/json",
+        "Origin": "https://evil.example",
+      ]
+    )
+    XCTAssertEqual(csrfRes.status, 403)
+    let csrfObj = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: csrfRes.body) as? [String: Any]
+    )
+    XCTAssertEqual(csrfObj["error_code"] as? String, "forbidden_origin")
+  }
+
+  func testClearHistoryPreservesActiveJobsRequiresConfirmAndWorksViaWebAction() throws {
+    let paths = try makeTempPaths(name: "v022-clear-history")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths)
+
+    // Seed 1 done, 1 error, 1 unconfirmed, and 1 queued (active)
+    let doneJob = try store.enqueue(
+      request: JobRequest(prompt: "done job", mode: .chatgpt),
+      dedup: nil
+    )
+    _ = try store.claimNextQueued()
+    _ = try store.markDone(id: doneJob.id, answer: "ok")
+
+    let errJob = try store.enqueue(
+      request: JobRequest(prompt: "err job", mode: .dot),
+      dedup: nil
+    )
+    _ = try store.markError(id: errJob.id, errorCode: "quota_exhausted", errorMessage: "limit")
+
+    let unconfJob = try store.enqueue(
+      request: JobRequest(prompt: "unconf job", mode: .dot),
+      dedup: nil
+    )
+    _ = try store.markUnconfirmed(id: unconfJob.id, errorCode: "interrupted")
+
+    let activeJob = try store.enqueue(
+      request: JobRequest(prompt: "active job", mode: .chatgpt),
+      dedup: nil
+    )
+
+    // 1. Without confirm=true -> rejected
+    XCTAssertThrowsError(
+      try service.handleUIAction(action: "clear_history", params: [:])
+    ) { err in
+      XCTAssertEqual((err as? DotProblem)?.code, "confirm_required")
+    }
+
+    // 2. Clear terminal only (`include_unconfirmed: false`) -> removes done + error (2), preserves active + unconfirmed
+    let res1 = try service.handleUIAction(
+      action: "clear_history",
+      params: ["confirm": true, "include_unconfirmed": false]
+    )
+    XCTAssertEqual(res1["ok"] as? Bool, true)
+    XCTAssertEqual(res1["deleted_count"] as? Int, 2)
+    let remaining1 = try store.listJobs(limit: 20, state: nil)
+    XCTAssertEqual(Set(remaining1.map(\.id)), Set([activeJob.id, unconfJob.id]))
+
+    // 3. Clear including unconfirmed (`include_unconfirmed: true`) -> removes unconfirmed (1), still preserves active!
+    let res2 = try service.handleUIAction(
+      action: "clear_history",
+      params: ["confirm": true, "include_unconfirmed": true]
+    )
+    XCTAssertEqual(res2["deleted_count"] as? Int, 1)
+    let remaining2 = try store.listJobs(limit: 20, state: nil)
+    XCTAssertEqual(remaining2.map(\.id), [activeJob.id])
+  }
+
+  // MARK: - 13. v0.2.3: Silky Smooth Wake Action, Accessibility Schema & Calm Standby HTML
+
+  func testWakeChatGPTActionRequestAccessibilitySchemaAndCalmStandbyHTML() throws {
+    let paths = try makeTempPaths(name: "v023-silky-smooth")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let settings = DotCrewSettings(reportPath: evidenceReportURL().path)
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+    let server = DotCrewMCPServer(service: service)
+
+    XCTAssertEqual(DotCrewInfo.version, "0.2.3")
+    XCTAssertEqual(DotCrewInfo.launchAgentLabel, "io.github.harzva.dotcrew.web")
+
+    // 1. Verify tools/list advertises wake_chatgpt, request_accessibility, and open_settings
+    let listLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":301,"method":"tools/list"}"#))
+    let listResult = try XCTUnwrap((try parseJSONObject(listLine))["result"] as? [String: Any])
+    let tools = try XCTUnwrap(listResult["tools"] as? [[String: Any]])
+    let uiActionTool = try XCTUnwrap(tools.first { ($0["name"] as? String) == "dotcrew_ui_action" })
+    let uiProps = try XCTUnwrap(
+      (uiActionTool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
+    )
+    let actionEnum = try XCTUnwrap((uiProps["action"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertTrue(actionEnum.contains("wake_chatgpt"))
+    XCTAssertTrue(actionEnum.contains("request_accessibility"))
+    XCTAssertTrue(actionEnum.contains("clear_history"))
+    let openSettingsProp = try XCTUnwrap(uiProps["open_settings"] as? [String: Any])
+    XCTAssertEqual(openSettingsProp["type"] as? String, "boolean")
+    XCTAssertEqual(openSettingsProp["default"] as? Bool, true)
+
+    // 2. Direct service.wakeChatGPT() delegates to driver.wakeOrUnminimizeTarget
+    var capturedHint: String?
+    var capturedPID: Int32?
+    driver.wakeHandler = { titleHint, pidHint in
+      capturedHint = titleHint
+      capturedPID = pidHint
+      return true
+    }
+    let directWoke = try service.wakeChatGPT(windowTitleHint: "dot", pidHint: 79004)
+    XCTAssertTrue(directWoke)
+    XCTAssertEqual(driver.wakeCalls, 1)
+    XCTAssertEqual(capturedHint, "dot")
+    XCTAssertEqual(capturedPID, 79004)
+
+    // 3. MCP dotcrew_ui_action(action: "wake_chatgpt") invokes driver and returns dashboard
+    let wakeReq: [String: Any] = [
+      "jsonrpc": "2.0",
+      "id": 302,
+      "method": "tools/call",
+      "params": [
+        "name": "dotcrew_ui_action",
+        "arguments": [
+          "action": "wake_chatgpt",
+          "view_mode": "subagent",
+        ],
+      ],
+    ]
+    let wakeRespLine = try XCTUnwrap(server.handleLine(try DotJSON.format(wakeReq, pretty: false)))
+    let wakeResp = try parseJSONObject(wakeRespLine)
+    let wakeResult = try XCTUnwrap(wakeResp["result"] as? [String: Any])
+    XCTAssertEqual(wakeResult["isError"] as? Bool, false)
+    let wakeStruct = try XCTUnwrap(wakeResult["structuredContent"] as? [String: Any])
+    XCTAssertEqual(wakeStruct["ok"] as? Bool, true)
+    XCTAssertEqual(wakeStruct["action"] as? String, "wake_chatgpt")
+    XCTAssertEqual(wakeStruct["woke"] as? Bool, true)
+    XCTAssertEqual(wakeStruct["view_mode"] as? String, "subagent")
+    XCTAssertNotNil(wakeStruct["dashboard"] as? [String: Any])
+    XCTAssertEqual(driver.wakeCalls, 2)
+
+    // 4. Calm standby HTML assertions on minimized ChatGPT.app state
+    driver.probeHandler = { _, _ in
+      throw DotProblem("chatgpt_window_minimized", message: "ChatGPT.app window is minimized")
+    }
+    let standbyPayload = try service.dashboardPayload(
+      reportPath: evidenceReportURL().path,
+      source: .combined,
+      viewMode: .subagent
+    )
+    XCTAssertEqual(standbyPayload.health.blockerCode, "chatgpt_window_minimized")
+    let standbyHTML = try MCPAppUI.renderStandaloneHTML(
+      version: DotCrewInfo.version,
+      payload: standbyPayload
+    )
+    XCTAssertTrue(standbyHTML.contains("0.2.3"))
+    XCTAssertTrue(standbyHTML.contains("立即唤醒"))
+    XCTAssertTrue(standbyHTML.contains("一键清理历史"))
+    XCTAssertTrue(standbyHTML.contains("待机 · 有任务自动唤醒"))
+    XCTAssertFalse(
+      standbyHTML.contains("AXWebArea 未就绪"),
+      "Calm consumer UI must never display raw AXWebArea technical jargon"
+    )
+    XCTAssertFalse(
+      standbyHTML.contains("AXWebArea 已穿透"),
+      "Calm consumer UI must never display raw AXWebArea technical jargon"
+    )
+  }
+
+  func testCrossModeFreeSolDefersDotPaywallAndUIViewSwitchReusesProbeCache() throws {
+    let paths = try makeTempPaths(name: "v023-cross-mode-sol-cache")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    var nowVal: Double = 1_700_000_000
+    let service = DotCrewService(
+      store: store,
+      driver: driver,
+      paths: paths,
+      settings: DotCrewSettings(reportPath: evidenceReportURL().path),
+      clock: { nowVal }
+    )
+
+    // 1. Simulate paywalled Dot tab (upgradeRequired=true, activeModel=nil) while driver.sendPrompt
+    //    succeeds after switching to ChatGPT free Sol Instant lane.
+    driver.quotaHandler = { _, _ in
+      QuotaSnapshot(
+        exhausted: true,
+        bannerText: "升级订阅以继续",
+        upgradeRequired: true,
+        activeModel: nil,
+        capturedAt: nowVal,
+        sourceMode: .dot
+      )
+    }
+    var sendInvokedWithMode: DotMode?
+    driver.sendHandler = { req, onCommit in
+      sendInvokedWithMode = req.mode
+      try onCommit()
+      return DotSendResult(
+        conversation: "chatgpt-sol",
+        actualModel: "Instant",
+        baselineMessageCount: 1,
+        baselineLastText: nil
+      )
+    }
+
+    let solResp = try service.submit(
+      prompt: "test cross-mode sol",
+      mode: .chatgpt,
+      model: "gpt-6.2-sol"
+    )
+    _ = try service.scheduler.dispatchJob(id: solResp.jobID)
+    let afterDispatch = try store.requireJob(id: solResp.jobID)
+    XCTAssertEqual(sendInvokedWithMode, .chatgpt)
+    XCTAssertEqual(afterDispatch.state, .running)
+
+    // 2. Verify UI view switches reuse the 3s probe cache while explicit refresh forces a live probe.
+    var probeCalls = 0
+    driver.probeHandler = { _, _ in
+      probeCalls += 1
+      return DotProbeSnapshot(
+        appRunning: true,
+        accessibilityTrusted: true,
+        webAreaReached: true,
+        mode: .chatgpt,
+        canDrive: true,
+        capturedAt: nowVal
+      )
+    }
+    _ = try service.handleUIAction(action: "refresh", params: ["view_mode": "autoloop"])
+    XCTAssertEqual(probeCalls, 1)
+
+    nowVal += 0.5
+    _ = try service.handleUIAction(action: "switch_view_mode", params: ["view_mode": "subagent"])
+    XCTAssertEqual(probeCalls, 1, "switch_view_mode within 3s should reuse cached probe for instant UI")
+
+    _ = try service.handleUIAction(action: "refresh", params: ["view_mode": "subagent"])
+    XCTAssertEqual(probeCalls, 2, "Explicit refresh must always execute a live probe")
   }
 }

@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "iteration": "dotcrew-v023",
+  "scope": "DotCrew v0.2.3 Silky Smooth 平静消费级观测台（去技术术语、后台待机自动唤醒态、一键唤醒与一键辅助功能授权引导）",
+  "problem_evidence": [
+    "DotCrew v0.2.2 在 ChatGPT.app 窗口最小化或未启动时，顶部状态栏会显示偏告警的「ChatGPT.app 待处理」与琥珀色「窗口已最小化」徽章，且 Subagent 概览卡片暴露了「AXWebArea 未就绪」与英文原文错误，体验偏调试器而非日常工具。",
+    "用户在遇到最小化待机或缺少辅助功能权限时，观测台与 Web 控制台缺少就地一键触发后台唤醒（wake_chatgpt）与系统辅助功能授权引导（request_accessibility）的轻量入口。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "DotCrew 平静待机状态栏与零术语 Subagent 通道概览",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift, plugins/dotcrew-app/Sources/DotCrewCore/Scheduler.swift",
+      "version": "0.2.3",
+      "mode": "adapted",
+      "mechanism": "renderStatus() 将最小化/未启动/AX 树未就绪归类为平静中性待机态（待机 · 有任务自动唤醒），仅在真正需人工干预（缺少辅助功能权限、草稿待处理、额度耗尽、模型锁定、已暂停）时显示状态胶囊；renderSubagentOverview() 全面移除 AXWebArea 与英文原始报错，改用中文人话描述并在卡片内按需呈现无边框「立即唤醒」「立即启动」「一键授权」动作按钮，打通 iframe/WebKit/WebAPI/静态预览四路反馈。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "消除调试面板观感，同时完整保留 native-host 工具栏去重、isWebAPI 实时轮询与两步确认一键清理历史。"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 极简无框工作流与 L3 门禁标准",
+      "source": "references/design-workflow.md",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "新增唤醒与授权动作按钮均采用 border: 0、box-shadow: none 的纯色面层级区分（待机唤醒用暖灰底、权限缺失用高对比主 CTA），同时提高 .disclosure-btn:hover .disclosure-meta 悬停对比度，全程遵守零深绿/军绿色红线。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "保持编辑式纸面极简观感并零告警通过 ui-kb audit --style-advisory --strict。"
+    },
+    {
+      "library": "BoardUI",
+      "component": "Toast Banner / Alert Action Card",
+      "source": "boardui-components",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "带四边描边和独立外框的告警提示卡片。",
+      "implementation": [],
+      "reason": "违背无框极简与单文件零外部脚本约束，且会引入多余视觉噪音。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": 1,
+      "after": 2,
+      "evidence": "最小化待机时提供一键「立即唤醒」，未启动时提供「立即启动」，缺少辅助功能权限时提供「一键授权」，无需离开观测台或翻查命令行。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": 1,
+      "after": 2,
+      "evidence": "顶栏在待机态收敛为单一中性点「待机 · 有任务自动唤醒」，隐藏非必要告警胶囊，Subagent 4 格卡片零技术黑话。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": 2,
+      "after": 2,
+      "evidence": "1440x900 2x2 与 420x900/320x568 单列排布紧凑均衡，动作按钮位于对应状态卡片底部不挤压相邻内容，零横向溢出与裁切。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": 2,
+      "after": 2,
+      "evidence": "暖纸浅色与暖炭深色双主题一致，零深绿/军绿色，.disclosure-meta 悬停对比度同步加固。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": 2,
+      "after": 2,
+      "evidence": "Playwright 实测点击「立即唤醒」与「一键授权」均即时在 role=\"status\" 横幅展示明确中文反馈，且无控制台报错。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": 2,
+      "after": 2,
+      "evidence": "零空闲动画，遵守 prefers-reduced-motion: reduce。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": 2,
+      "after": 2,
+      "evidence": "按钮均具备明确 aria-label 与 2px :focus-visible 焦点环，5 个视口零溢出。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": 2,
+      "after": 2,
+      "evidence": "所有通道与权限文案均基于真实 health/usage 字段，明确区分正式签名版永久 TCC 与旧版升级重勾提示，无伪造在线态。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "swift build --package-path plugins/dotcrew-app -Xswiftc -warnings-as-errors",
+      "status": "PASS",
+      "evidence": "0 错误 0 警告编译通过，零 .build 残留于仓库内。"
+    },
+    {
+      "check": "ui-kb audit --url --viewports 1440x900,768x900,420x900,390x844,320x568 --style-advisory --strict",
+      "status": "PASS",
+      "evidence": "panel-autoloop-standby.html、panel-subagent-standby.html 与 panel-subagent-ax.html 在全部 5 个视口均 0 hard failures、0 warnings，exit 0。"
+    },
+    {
+      "check": "Playwright 实图核验 + 零术语/零绿扫描 + 一键唤醒与授权交互",
+      "status": "PASS",
+      "evidence": "逐张人工核验 1440x900（浅/深待机）、420x900（深待机/浅权限引导）与 320x568（浅待机）实图；确认零 AXWebArea/英文最小化报错、零绿色、零溢出，点击「立即唤醒」与「一键授权」均正确输出中文横幅反馈。"
+    }
+  ],
+  "limitations": [
+    "尚未进行 VoiceOver 实机朗读；Universal 2 终包测试与独立视觉终验由 dot-verifier 与 dotcrew-ui-qa 接力完成。"
+  ]
+}

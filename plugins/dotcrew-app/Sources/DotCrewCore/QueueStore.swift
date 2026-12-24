@@ -822,6 +822,38 @@ public final class QueueStore {
     }
   }
 
+  // MARK: - Explicit History Cleanup
+
+  /// Clears terminal history rows (`done`, `canceled`, `error`) and optionally `unconfirmed` rows.
+  /// Always preserves active jobs (`queued`, `starting`, `sending`, `running`) and any parent jobs
+  /// referenced by preserved rows.
+  @discardableResult
+  public func clearHistory(includeUnconfirmed: Bool = false) throws -> Int {
+    let deleted: Int = try withImmediateTransaction {
+      let protectedStates = includeUnconfirmed
+        ? "('queued','starting','sending','running')"
+        : "('queued','starting','sending','running','unconfirmed')"
+      let targetStates = includeUnconfirmed
+        ? "('done','canceled','error','unconfirmed')"
+        : "('done','canceled','error')"
+
+      let sql = """
+        DELETE FROM jobs
+        WHERE state IN \(targetStates)
+          AND id NOT IN (
+            SELECT parent FROM jobs
+            WHERE parent IS NOT NULL AND state IN \(protectedStates)
+          )
+        """
+      try execLocked(sql)
+      return Int(sqlite3_changes(db))
+    }
+    if deleted > 0 {
+      DotQueueNotify.postQueueChanged()
+    }
+    return deleted
+  }
+
   // MARK: - Retention Pruning
 
   /// Prunes old `done`, `canceled`, and `error` jobs while ALWAYS protecting:

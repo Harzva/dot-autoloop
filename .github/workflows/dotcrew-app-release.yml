@@ -44,13 +44,49 @@ jobs:
         run: |
           cd plugins/dotcrew-app && swift test -j 4 --scratch-path "$RUNNER_TEMP/dotcrew-test-build" -Xswiftc -warnings-as-errors
 
-      - name: Build Universal 2 ad-hoc signed DotCrew.app
+      - name: Import optional macOS Developer ID certificate (when secrets are configured)
+        id: sign_setup
+        env:
+          P12_BASE64: ${{ secrets.MACOS_SIGN_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGN_P12_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          bash plugins/dotcrew-app/scripts/build-app.sh \
-            --universal \
-            --ad-hoc \
-            --out "$RUNNER_TEMP/dotcrew-dist" \
-            --scratch-path "$RUNNER_TEMP/dotcrew-build"
+          if [[ -n "$P12_BASE64" && -n "$P12_PASSWORD" && -n "$SIGN_IDENTITY" ]]; then
+            KEYCHAIN="$RUNNER_TEMP/dotcrew-signing.keychain-db"
+            KEYCHAIN_PASS=$(uuidgen)
+            P12_FILE="$RUNNER_TEMP/cert.p12"
+            echo "$P12_BASE64" | base64 --decode > "$P12_FILE"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN"
+            security import "$P12_FILE" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN"
+            security list-keychain -d user -s "$KEYCHAIN" $(security list-keychain -d user | tr -d '"')
+            rm -f "$P12_FILE"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "DotCrew CI: Developer ID signing enabled."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "DotCrew CI: signing secrets not configured; falling back to ad-hoc signing."
+          fi
+
+      - name: Build Universal 2 DotCrew.app
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [[ "${{ steps.sign_setup.outputs.signed }}" == "true" ]]; then
+            bash plugins/dotcrew-app/scripts/build-app.sh \
+              --universal \
+              --sign-identity "$SIGN_IDENTITY" \
+              --out "$RUNNER_TEMP/dotcrew-dist" \
+              --scratch-path "$RUNNER_TEMP/dotcrew-build"
+          else
+            bash plugins/dotcrew-app/scripts/build-app.sh \
+              --universal \
+              --ad-hoc \
+              --out "$RUNNER_TEMP/dotcrew-dist" \
+              --scratch-path "$RUNNER_TEMP/dotcrew-build"
+          fi
 
       - name: Verify Universal 2 bundle, codesign & package archive
         id: pkg
@@ -126,21 +162,28 @@ jobs:
             "- \`${ARCHIVE}\`（\`ditto\` 打包的完整 \`DotCrew.app\` Universal 2 应用包，内置 \`DotCrew\` 二进制、图标、\`README.md\` 与 \`SKILL.md\`）" \
             "- \`SHA256SUMS.txt\`" \
             "" \
-            "### 校验、安装与接入" \
+            "### 一行安装（推荐，自动校验 SHA-256、安装 App 并注册 CLI & Skill）" \
+            "\`\`\`sh" \
+            "curl -fsSL https://raw.githubusercontent.com/Harzva/dot-autoloop/main/plugins/dotcrew-app/scripts/install-macos.sh | bash -s -- --tag ${TAG}" \
+            "\`\`\`" \
+            "" \
+            "### 手动校验与安装" \
             "\`\`\`sh" \
             "shasum -a 256 -c SHA256SUMS.txt" \
             "ditto -x -k ${ARCHIVE} ./dotcrew-unpack" \
             "xattr -dr com.apple.quarantine ./dotcrew-unpack/DotCrew.app" \
             "mv ./dotcrew-unpack/DotCrew.app /Applications/DotCrew.app" \
             "/Applications/DotCrew.app/Contents/MacOS/DotCrew install-cli" \
-            "dotcrew --check && dotcrew probe --json" \
+            "dotcrew --check && dotcrew web --open" \
             "\`\`\`" \
             "" \
-            "### 一行接入主 Coding Agent（MCP）" \
+            "### 一行接入主 Coding Agent（MCP）与后台常驻" \
             "\`\`\`sh" \
-            "agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
-            "codex mcp add dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
-            "claude mcp add --transport stdio dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
+            "dotcrew connect agy --write      # Antigravity (自动启用 SEP-1865 活面板)" \
+            "dotcrew connect codex --write    # Codex CLI" \
+            "dotcrew connect claude --write   # Claude Code" \
+            "dotcrew connect cursor --write   # Cursor" \
+            "dotcrew autostart on             # 可选：开机自启本地 Web 控制台 (127.0.0.1:3858)" \
             "\`\`\`" \
             "" \
             "详细说明、Cadence 复盘命令与权限配置见 \`plugins/dotcrew-app/README.md\`。" \

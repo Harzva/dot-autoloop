@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "iteration": "dotcrew-site-v022",
+  "scope": "DotCrew 首页（index.html）v0.2.2 双模升级：AutoLoop 写指令、看进度与新增 Subagent 接入标签页",
+  "problem_evidence": [
+    "原有 index.html 仅面向 AutoLoop 写指令与快照进度查看，首次访问者无法直观理解 DotCrew 的两种互补模式（AutoLoop 总控 vs Subagent 反向调用）及免费 GPT-6.2 Sol Instant 快道。",
+    "接入 Antigravity、Codex CLI、Claude Code、Cursor 等主 Coding Agent 时缺少交互式命令切换与一键复制入口，也没有指向 GitHub Releases、DotCrew.app 文档与实测报告的直达链接。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "DotCrew 首页 Codex 灰极简编辑风框架与剪贴板回退机制",
+      "source": "index.html",
+      "version": "0.2.2",
+      "mode": "adapted",
+      "mechanism": "沿用既有 Codex 灰浅深双色变量、严苛离线 CSP（default-src 'none' / connect-src 'none'）、无框无阴影交互控件与剪贴板受限时自动选中回退机制，扩展三标签导航（AutoLoop 写指令 / 看进度 / Subagent 接入）与客户端命令切换。",
+      "implementation": [
+        "index.html"
+      ],
+      "reason": "与现有写指令页、进度页、实录页和场景库保持同一套视觉体系与零外链离线能力。"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 极简无框工作流与 Codex 灰调色板规范",
+      "source": "references/design-workflow.md, assets/codex-tones/we-media-colors.css",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "采用纯白/深炭画布、连续纯色面分区、无描边无投影按钮、每焦区单一主 CTA、Booktabs 单边分隔线对照表、可见 :focus-visible 焦点环、forced-colors 适配及零深绿/军绿色约束。",
+      "implementation": [
+        "index.html"
+      ],
+      "reason": "单文件静态页无需外部组件库，直接按工作流与 L3 门禁落地。"
+    },
+    {
+      "library": "BoardUI",
+      "component": "多卡片网格与 React 仪表盘组件库",
+      "source": "boardui-components",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "外部构建链与卡片式多列布局组件。",
+      "implementation": [],
+      "reason": "GitHub Pages 静态首页坚持零外部脚本/样式与单文件离线可用，引入 React/Tailwind 或多层卡片边框会破坏既有极简编辑风并违反严格 CSP。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": 1,
+      "after": 2,
+      "evidence": "首屏导语直接讲清 AutoLoop 与 Subagent 两种模式并提供直达切换；Subagent 页支持 4 类客户端一键切命令并复制，另附免费 GPT-6.2 Sol Instant 快道命令复制。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": 2,
+      "after": 2,
+      "evidence": "顶部三标签与实录/场景库清晰并列；Subagent 页依次呈现两行模式对照表、双栏 MCP 与 Sol 快道命令区、底部文档链接，左右栏标题基线严格对齐。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": 2,
+      "after": 2,
+      "evidence": "1440×900 浅深双主题与 768×900/390×844/320×568 实图复核确认：窄屏下客户端切换自动 2×2 对称排布、按钮不折字、模式对照表纵向堆叠且零横向溢出。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": 2,
+      "after": 2,
+      "evidence": "保持 Codex 灰浅深双色与单主 CTA（#191c1d / #eceef1），全节点计算色值扫描确认浅深双模式下零深绿/军绿色，无装饰阴影与描边。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": 2,
+      "after": 2,
+      "evidence": "Playwright 闭环实测通过：AutoLoop 写指令模式切换与复制、看进度样本展示、Subagent 4 类客户端切换与复制、Sol 快道复制及首页内联跳转按钮均有实时 role=status 反馈。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": null,
+      "after": null,
+      "evidence": "纯静态单文件无常驻动画与外链资源，未单独测试帧率。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": 1,
+      "after": 2,
+      "evidence": "通过 4 个视口 Tab 焦点环实测（7-8 个焦点停靠点均有清晰轮廓）、hover 焦点隔离、aria-pressed/aria-controls/role=status 语义及 forced-colors 边框回退；未实测 VoiceOver 朗读。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": 2,
+      "after": 2,
+      "evidence": "命令路径严格对齐 /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp 与 dotcrew submit --sol，全部文档链接使用完整 GitHub URL 避免 Pages 404，零私人路径或凭据。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "ui-kb audit --url (index.html, #subagent, #board) @ 1440x900,768x900,390x844,320x568 --style-advisory --strict",
+      "status": "PASS",
+      "evidence": "三个视图 × 四个视口共 156 项检查全部 PASS，0 hard failures、0 warnings，退出码 0。"
+    },
+    {
+      "check": "Playwright 闭环交互 + 浅深双主题实图核验 + 零深绿扫描",
+      "status": "PASS",
+      "evidence": "实图核验 editor-1440（浅/深）、subagent-1440（浅/深）、768/390/320 窄屏；完成三标签切换、4 客户端命令复制、Sol 快道复制、零控制台报错与零深绿校验。"
+    },
+    {
+      "check": "python3 -B -m unittest discover -s tests",
+      "status": "PASS",
+      "evidence": "全部 38 项单元测试通过（含 index.html 内嵌示例、data-mode 枚举、CSP 与场景库链接校验）。"
+    }
+  ],
+  "limitations": [
+    "未在真机 VoiceOver 读屏器下朗读核验；外部 GitHub Releases 与文档链接为完整线上 URL，未在离线审计阶段发起外网请求。"
+  ]
+}

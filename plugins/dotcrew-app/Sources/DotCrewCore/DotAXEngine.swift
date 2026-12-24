@@ -444,6 +444,127 @@ public final class DotAXEngine: DotAXDriving {
     return screen.quota
   }
 
+  public func wakeOrUnminimizeTarget(
+    windowTitleHint: String?,
+    pidHint: Int32?
+  ) throws -> Bool {
+    let focusGuard = BackgroundFocusGuard.capture(targetBundleID: bundleID)
+    defer { _ = focusGuard.restoreIfTargetStoleFocus() }
+
+    try dotRequire(
+      AXIsProcessTrusted(),
+      "accessibility_required",
+      message: "macOS Accessibility permission is required"
+    )
+
+    // Already visible and AXWebArea materialized — nothing to wake.
+    if (try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)) != nil {
+      return true
+    }
+
+    let apps = runningTargetApps(pidHint: pidHint)
+
+    // Case A: ChatGPT.app is not running -> silently launch in background without activating.
+    if apps.isEmpty {
+      let appURL = URL(fileURLWithPath: DotCrewInfo.targetAppPath)
+      guard FileManager.default.fileExists(atPath: appURL.path) else {
+        return false
+      }
+      dotOnMain {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.hides = false
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config, completionHandler: nil)
+      }
+
+      let deadline = dotUptime() + 5.0
+      var sawVisibleWindow = false
+      while dotUptime() < deadline {
+        dotNap(0.25)
+        if (try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: nil)) != nil {
+          _ = focusGuard.restoreIfTargetStoleFocus()
+          return true
+        }
+        let freshApps = runningTargetApps(pidHint: nil)
+        if !freshApps.isEmpty {
+          let enumerated = enumerateCandidateWindows(
+            apps: freshApps, windowTitleHint: windowTitleHint)
+          if !enumerated.candidates.isEmpty {
+            sawVisibleWindow = true
+          }
+        }
+      }
+      _ = focusGuard.restoreIfTargetStoleFocus()
+      return sawVisibleWindow
+    }
+
+    // Case B: ChatGPT.app is running, but hidden, minimized, or AX tree not yet materialized.
+    var didUnminimizeOrUnhide = false
+    let hintLower = windowTitleHint?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+    for app in apps {
+      if app.isHidden {
+        dotOnMain { _ = app.unhide() }
+        didUnminimizeOrUnhide = true
+      }
+
+      let appAX = AXUIElementCreateApplication(app.processIdentifier)
+      AXUIElementSetMessagingTimeout(appAX, 1.5)
+      guard let axWins = axAttr(appAX, kAXWindowsAttribute) as? [AXUIElement] else { continue }
+
+      let minimizedWins = axWins.filter { axBool($0, kAXMinimizedAttribute) == true }
+      guard !minimizedWins.isEmpty else { continue }
+
+      let preferredWins: [AXUIElement]
+      if let hint = hintLower, !hint.isEmpty {
+        let matching = minimizedWins.filter {
+          axString($0, kAXTitleAttribute).lowercased().contains(hint)
+        }
+        preferredWins = matching.isEmpty ? minimizedWins : matching
+      } else {
+        preferredWins = minimizedWins
+      }
+
+      for win in preferredWins {
+        if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+          == .success
+        {
+          didUnminimizeOrUnhide = true
+        }
+      }
+    }
+
+    let wakeStart = dotUptime()
+    let deadline = wakeStart + 2.5
+    var nudgedUnmaterialized = false
+
+    while dotUptime() < deadline {
+      dotNap(0.20)
+      if (try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)) != nil {
+        _ = focusGuard.restoreIfTargetStoleFocus()
+        return true
+      }
+      // If no window was minimized/hidden (e.g. Chromium AX tree unmaterialized on an occluded window),
+      // nudge AXRaise / brief background wake once after 0.6s and restore focus immediately.
+      if !didUnminimizeOrUnhide && !nudgedUnmaterialized && (dotUptime() - wakeStart) >= 0.60 {
+        nudgedUnmaterialized = true
+        for app in apps {
+          let appAX = AXUIElementCreateApplication(app.processIdentifier)
+          AXUIElementSetMessagingTimeout(appAX, 1.2)
+          if let axWins = axAttr(appAX, kAXWindowsAttribute) as? [AXUIElement],
+            let firstWin = axWins.first
+          {
+            _ = AXUIElementPerformAction(firstWin, kAXRaiseAction as CFString)
+          }
+        }
+        _ = focusGuard.restoreIfTargetStoleFocus()
+      }
+    }
+
+    _ = focusGuard.restoreIfTargetStoleFocus()
+    return (try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)) != nil
+  }
+
   public func sendPrompt(
     request: JobRequest,
     onCommitPoint: () throws -> Void
@@ -455,8 +576,28 @@ public final class DotAXEngine: DotAXDriving {
     let focusGuard = BackgroundFocusGuard.capture(targetBundleID: bundleID)
     defer { _ = focusGuard.restoreIfTargetStoleFocus() }
 
-    var screen = try resolveScreen(
-      windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+    let autoWakeCodes: Set<String> = [
+      "chatgpt_window_minimized",
+      "chatgpt_not_running",
+      "ax_tree_not_materialized",
+      "window_not_found",
+    ]
+    var effectivePidHint = request.pidHint
+    var screen: ParsedDotScreen
+    do {
+      screen = try resolveScreen(
+        windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
+    } catch let problem as DotProblem where autoWakeCodes.contains(problem.code) {
+      let woke = try wakeOrUnminimizeTarget(
+        windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
+      _ = focusGuard.restoreIfTargetStoleFocus()
+      guard woke else { throw problem }
+      if problem.code == "chatgpt_not_running" {
+        effectivePidHint = nil
+      }
+      screen = try resolveScreen(
+        windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
+    }
     try dotRequire(
       canDriveChatGPTApp(screen.penetrated.appAX, userIdleThresholdSec: userIdleThresholdSec),
       "user_interacting",
@@ -464,14 +605,28 @@ public final class DotAXEngine: DotAXDriving {
     )
 
     // Pre-send quota & model lock check (respecting unlocked GPT-6.2 Sol free lane & opt-in fallback).
+    // Defer pre-navigation quota enforcement when:
+    //  (a) switching modes (e.g. currently on a paywalled Dot tab while requesting ChatGPT), OR
+    //  (b) starting a brand-new ChatGPT free Sol chat while the currently open thread is a locked/paywalled
+    //      old thread with no composer/model picker — so New Chat is opened first and the fresh chat's real
+    //      quota is enforced immediately in postNavResolution before touching the composer.
     var effectiveModel = request.model
-    let initialResolution = try validateQuotaBeforeSend(
-      quota: screen.quota,
-      requestedModel: effectiveModel,
-      allowFreeFallback: request.allowFreeFallback
-    )
-    if let resolved = initialResolution.effectiveModel {
-      effectiveModel = resolved
+    let startingFreshFreeSolFromLockedThread =
+      request.mode == .chatgpt
+      && (request.conversation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      && QuotaDetector.isFreeTierInstantSlug(request.model)
+      && screen.quota.upgradeRequired
+      && screen.composer == nil
+      && screen.quota.models.isEmpty
+    if screen.mode == request.mode && !startingFreshFreeSolFromLockedThread {
+      let initialResolution = try validateQuotaBeforeSend(
+        quota: screen.quota,
+        requestedModel: effectiveModel,
+        allowFreeFallback: request.allowFreeFallback
+      )
+      if let resolved = initialResolution.effectiveModel {
+        effectiveModel = resolved
+      }
     }
 
     // Refuse to interrupt an active generation.
@@ -488,7 +643,7 @@ public final class DotAXEngine: DotAXDriving {
         on: screen,
         focusGuard: focusGuard,
         windowTitleHint: request.windowTitleHint,
-        pidHint: request.pidHint
+        pidHint: effectivePidHint
       )
     }
 
@@ -499,7 +654,7 @@ public final class DotAXEngine: DotAXDriving {
       if !conversationsMatch(current: screen.activeConversation, target: targetConv) {
         try switchToConversation(targetConv, on: screen)
         screen = try resolveScreen(
-          windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+          windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
       }
     } else if request.mode == .chatgpt {
       if let newBtn = selectNewChatButton(in: screen, project: request.project) {
@@ -507,7 +662,7 @@ public final class DotAXEngine: DotAXDriving {
         dotNap(0.45)
         _ = focusGuard.restoreIfTargetStoleFocus()
         screen = try resolveScreen(
-          windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+          windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
       }
     }
 
@@ -544,11 +699,11 @@ public final class DotAXEngine: DotAXDriving {
             picker: picker,
             requestedModel: requestedModel,
             windowTitleHint: request.windowTitleHint,
-            pidHint: request.pidHint
+            pidHint: effectivePidHint
           )
           _ = focusGuard.restoreIfTargetStoleFocus()
           screen = try resolveScreen(
-            windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+            windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
         }
       }
     }
@@ -570,13 +725,16 @@ public final class DotAXEngine: DotAXDriving {
     let baselineConversation = screen.activeConversation
     let baselineModel = screen.quota.activeModel
 
-    // Populate composer safely (preserving user pasteboard if paste fallback is used).
+    // Populate composer safely: zero-flash direct AXValue write-first, then verified paste fallback.
     try populateComposer(
       pid: screen.penetrated.pid,
       appAX: screen.penetrated.appAX,
       composer: composer,
-      isProseMirror: screen.composerIsProseMirror,
-      prompt: request.prompt
+      sendButtonEnabled: screen.sendButtonEnabled,
+      prompt: request.prompt,
+      windowTitleHint: request.windowTitleHint,
+      pidHint: effectivePidHint,
+      focusGuard: focusGuard
     )
     _ = focusGuard.restoreIfTargetStoleFocus()
 
@@ -588,7 +746,7 @@ public final class DotAXEngine: DotAXDriving {
       message: "ChatGPT Send button did not become enabled after entering prompt"
     ) {
       let live = try self.resolveScreen(
-        windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+        windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
       if live.quota.upgradeRequired || live.quota.exhausted {
         _ = try self.validateQuotaBeforeSend(
           quota: live.quota,
@@ -641,7 +799,7 @@ public final class DotAXEngine: DotAXDriving {
       ) {
         guard
           let live = try? self.resolveScreen(
-            windowTitleHint: request.windowTitleHint, pidHint: request.pidHint)
+            windowTitleHint: request.windowTitleHint, pidHint: effectivePidHint)
         else { return nil }
         if live.stopButton != nil { return live }
         if live.messages.count > baselineCount { return live }
@@ -1186,8 +1344,12 @@ public final class DotAXEngine: DotAXDriving {
         return
       }
 
-      // 2. Detect Dot controls / profile panel cues & blocking modal dialogs
-      if label.contains("dot 控件") || label.contains("dot 面板") || label.contains("你的 dot") {
+      // 2. Detect Dot controls / profile panel cues & blocking modal dialogs (ZH + EN)
+      let lowerLabel = label.lowercased()
+      if lowerLabel.contains("dot 控件") || lowerLabel.contains("dot 面板")
+        || lowerLabel.contains("你的 dot") || lowerLabel.contains("dot controls")
+        || lowerLabel.contains("dot panel") || lowerLabel.contains("your dot")
+      {
         hasDotControls = true
       }
       if modalDialogTitle == nil && subrole == "AXApplicationDialog" {
@@ -1344,7 +1506,8 @@ public final class DotAXEngine: DotAXDriving {
     let quota = QuotaDetector.buildQuotaSnapshot(
       texts: chromeTexts,
       menuItems: menuItems,
-      activeModelHint: activeModelHint
+      activeModelHint: activeModelHint,
+      sourceMode: mode
     )
 
     return ParsedDotScreen(
@@ -1798,31 +1961,61 @@ public final class DotAXEngine: DotAXDriving {
     return trimmed
   }
 
+  private func composerMatchesExpectedPrompt(
+    _ box: AXUIElement,
+    expectedPrompt: String,
+    sendButtonEnabled: Bool
+  ) -> Bool {
+    guard let draft = extractComposerDraft(box: box, sendButtonEnabled: sendButtonEnabled) else {
+      return false
+    }
+    let normExpected = normalizePromptForMatch(expectedPrompt)
+    guard !normExpected.isEmpty else { return false }
+    return promptMatches(candidate: draft, targetNormalized: normExpected)
+  }
+
   private func populateComposer(
     pid: pid_t,
     appAX: AXUIElement,
     composer: AXUIElement,
-    isProseMirror: Bool,
-    prompt: String
+    sendButtonEnabled: Bool,
+    prompt: String,
+    windowTitleHint: String?,
+    pidHint: Int32?,
+    focusGuard: BackgroundFocusGuard
   ) throws {
-    _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-    dotNap(0.10)
+    // Belt-and-suspenders draft guard: NEVER overwrite a non-empty user draft.
+    try dotRequire(
+      extractComposerDraft(box: composer, sendButtonEnabled: sendButtonEnabled) == nil,
+      "draft_present",
+      message: "Unsent draft is present in ChatGPT composer"
+    )
 
-    // Attempt direct AXValue first for standard text inputs (non-ProseMirror single-line/plain inputs).
-    if !isProseMirror && !prompt.contains("\n") {
-      if AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, prompt as CFString)
-        == .success
+    // Step 1: Zero-flash silent background AXValue write-first (NO window activation, 0ms flicker).
+    _ = AXUIElementSetAttributeValue(composer, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    dotNap(0.08)
+
+    if AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, prompt as CFTypeRef)
+      == .success
+    {
+      dotNap(0.12)
+      if let live = try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint),
+        let liveBox = live.composer,
+        live.sendButton != nil && live.sendButtonEnabled,
+        composerMatchesExpectedPrompt(
+          liveBox, expectedPrompt: prompt, sendButtonEnabled: live.sendButtonEnabled)
       {
-        dotNap(0.12)
-        let readBack = axString(composer, kAXValueAttribute)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-        if readBack == prompt.trimmingCharacters(in: .whitespacesAndNewlines) {
-          return
-        }
+        return
+      }
+      // If silent AXValue populated raw DOM text without enabling Send, clear it before falling back
+      // to Edit->Paste so we never double-insert the prompt.
+      if composerMatchesExpectedPrompt(composer, expectedPrompt: prompt, sendButtonEnabled: true) {
+        _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+        dotNap(0.06)
       }
     }
 
-    // ProseMirror / Chromium contenteditable path: safe PasteboardSnapshot + Edit -> Paste.
+    // Step 2: Verified PasteboardSnapshot + Edit -> Paste fallback (background first, then brief-activate).
     let pb = NSPasteboard.general
     let snapshot = PasteboardSnapshot.capture(pb)
     var expectedChangeCount: Int?
@@ -1856,14 +2049,21 @@ public final class DotAXEngine: DotAXDriving {
       }
       if axPress(pasteItem, timeout: 1.0) {
         dotNap(0.18)
-        let readBack = axString(composer, kAXValueAttribute)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !readBack.isEmpty {
+        if let live = try? resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint),
+          let liveBox = live.composer,
+          live.sendButton != nil && live.sendButtonEnabled,
+          composerMatchesExpectedPrompt(
+            liveBox, expectedPrompt: prompt, sendButtonEnabled: live.sendButtonEnabled)
+        {
+          return
+        }
+        if composerMatchesExpectedPrompt(composer, expectedPrompt: prompt, sendButtonEnabled: true)
+        {
           return
         }
       }
       // Electron/Chromium drops background Edit->Paste when NSApp.keyWindow is nil;
-      // briefly activate target window for paste (caller's BackgroundFocusGuard restores focus immediately).
+      // briefly activate target window for paste, then immediately restore previous frontmost app.
       dotOnMain {
         _ = NSRunningApplication(processIdentifier: pid)?.activate()
       }
@@ -1873,20 +2073,22 @@ public final class DotAXEngine: DotAXDriving {
       dotNap(0.12)
       if let refreshedPaste = findEditPasteMenuItem(appAX), axPress(refreshedPaste, timeout: 1.0) {
         dotNap(0.22)
-        let readBack = axString(composer, kAXValueAttribute)
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !readBack.isEmpty {
+        _ = focusGuard.restoreIfTargetStoleFocus()
+        if composerMatchesExpectedPrompt(composer, expectedPrompt: prompt, sendButtonEnabled: true)
+        {
           return
         }
+      } else {
+        _ = focusGuard.restoreIfTargetStoleFocus()
       }
     }
 
     // Last resort: AXValue fallback if Edit->Paste menu item was unavailable.
     try dotRequire(
-      AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, prompt as CFString)
+      AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, prompt as CFTypeRef)
         == .success,
       "input_failed",
-      message: "Failed to populate ChatGPT composer via Edit->Paste or AXValue"
+      message: "Failed to populate ChatGPT composer via AXValue or Edit->Paste"
     )
     dotNap(0.15)
   }

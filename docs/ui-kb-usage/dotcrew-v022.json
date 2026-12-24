@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "iteration": "dotcrew-v022",
+  "scope": "DotCrew.app v0.2.2 SEP-1865 MCP App 与观测台 ChatGPT 风格双模式下拉切换（AutoLoop · 持续总控 / Subagent · 子智能体）",
+  "problem_evidence": [
+    "DotCrew v0.2.1 将 AutoLoop 多日时间轴/时钟点阵复盘与 Subagent 反向派单队列混合在单一视图中，用户在只想盯紧实时子智能体通道、免费 Sol 快道与待核对队列时需向下翻越 A/B/C 三个复盘大区。",
+    "原生菜单栏观测台（DotCrewObservatoryController）与 Antigravity SEP-1865 MCP App 侧栏缺少统一的 view_mode 双向切换入口及一键复制 MCP/Sol 接入命令区。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "DotCrew 纸面编辑式双模式观测台（AutoLoop / Subagent）",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift, plugins/dotcrew-app/Sources/DotCrewCore/Contracts.swift",
+      "version": "0.2.2",
+      "mode": "adapted",
+      "mechanism": "在页眉左上角新增无边框语义 <select id=\"view-mode-select\"> 模式下拉（AutoLoop · 持续总控 / Subagent · 子智能体），与 payload.view_mode、window.__DOTCREW_SET_VIEW_MODE__、WKScriptMessageHandler 及 SEP-1865 dotcrew_ui_action(switch_view_mode) 双向同步，并在独立预览中用 localStorage 持久化。AutoLoop 模式聚焦 A/B/C 复盘且无活跃/待核任务时默认折叠 D 区；Subagent 模式隐藏 A/B/C 与数据源分组，首屏直显 4 项真实通道/Sol 免费快道/额度锁/阻塞状态格、默认展开的实时队列与恢复区及可折叠 MCP/Sol 快捷命令复制区。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "保持单文件零外部脚本 CSP（default-src 'none'）与暖纸/暖炭编辑式视觉一致，同时让两种核心工作流各自零干扰聚焦且后台双引擎保持同步在线。"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 极简无框工作流与 L3 门禁标准",
+      "source": "references/design-workflow.md",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "模式下拉框、折叠标题按钮、数据源分段与复制按钮均采用无描边无阴影纯色面组织，4 格通道概览采用 2x2 无孤卡栅格（窄屏退化单列），全量禁用深绿/军绿色，保持 :focus-visible 与 forced-colors 清晰焦点及边界。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "在不引入外部组件库的前提下通过最严格的 ui-kb audit --strict 全视口门禁。"
+    },
+    {
+      "library": "Other",
+      "component": "现代 Web 语义化复制按钮与无障碍披露模式",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift",
+      "version": "2026-12",
+      "mode": "adapted",
+      "mechanism": "复制按钮采用 Invoker Commands（command=\"--copy\" commandfor）配合单路径 click 降级、Async Clipboard API + 聚焦保持的 legacyCopy 兜底、按钮外部 role=\"status\" 提示区与 VoiceOver 重复朗读去重；折叠标题采用 heading 内嵌 button[aria-expanded] 而非 summary 内嵌标题。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "确保沙箱 iframe、WKWebView 与桌面/移动端浏览器下均可可靠复制并清晰反馈成功或失败。"
+    },
+    {
+      "library": "AffectUI",
+      "component": "React Dropdown Menu / Command Copy Card",
+      "source": "affectui",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "基于 React 与 Radix 的自定义下拉菜单及命令卡片组件。",
+      "implementation": [],
+      "reason": "MCPAppUI 需内联为单文件零依赖 HTML 并在严格 default-src 'none' 沙箱与 macOS WKWebView 运行；原生语义 <select> 在键盘、VoiceOver 与 320px 窄屏上零运行时开销且更稳健。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": 1,
+      "after": 2,
+      "evidence": "顶部左上角一键切换 AutoLoop / Subagent 前台焦点；Subagent 模式首屏直接呈现目标窗口、Sol 免费快道轮数、额度/锁定、阻塞态与展开的实时任务队列及 3 条可一键复制接入命令。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": 2,
+      "after": 2,
+      "evidence": "Subagent 模式隐藏 A/B/C 与数据源分段按钮避免干扰；AutoLoop 模式在无活跃/待核任务时默认折叠 D 区保持复盘主线干净，并保留底部双引擎同步在线说明。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": 2,
+      "after": 2,
+      "evidence": "1440x900 与 420x900 实图层次紧凑清晰，320x568 下 Subagent 4 格退化单列、命令代码自动换行，全视口零横向溢出与零裁切。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": 2,
+      "after": 2,
+      "evidence": "延续暖纸（#FAF8F4）与暖炭深色（#141312）编辑体系，陶土红/岩青/琥珀/绯红克制编码状态，全 DOM 与 SVG 计算色值扫描确认零深绿/军绿色。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": 2,
+      "after": 2,
+      "evidence": "Playwright 实测 #view-mode-select 切换、window.__DOTCREW_SET_VIEW_MODE__ 同步、快捷命令展开与复制提示（已复制）、SEP-1865 iframe 内 switch_view_mode 工具调用全部通过。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": 2,
+      "after": 2,
+      "evidence": "零常驻动画循环，切换模式即时显隐与重绘，支持 prefers-reduced-motion: reduce。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": 2,
+      "after": 2,
+      "evidence": "关联 visually-hidden label 的原生 <select>、按钮外置 role=\"status\" 复制反馈、heading 内嵌 disclosure 按钮、forced-colors 边界回退，以及 5 视口 :focus-visible 实测全通过；未测 VoiceOver 实机朗读。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": 2,
+      "after": 2,
+      "evidence": "Subagent 概览 4 格 100% 读取实时 payload.health、payload.usage 与 payload.cadence.sol_instant_rounds，无虚构指标，离线或无任务时诚实展示状态。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "swift build --package-path plugins/dotcrew-app -Xswiftc -warnings-as-errors",
+      "status": "PASS",
+      "evidence": "DotCrewCore 与 DotCrew 全量 0 错误 0 警告编译通过，零 .build 目录留在仓库内。"
+    },
+    {
+      "check": "ui-kb audit --url --viewports 1440x900,768x900,420x900,390x844,320x568 --strict",
+      "status": "PASS",
+      "evidence": "AutoLoop 真实导出页（panel-autoloop.html）与 Subagent 实时队列页（panel-subagent.html）在 5 个视口均 0 hard failures、0 warnings，exit 0。"
+    },
+    {
+      "check": "Playwright 双模式实图核验 + 复制按钮 + 零绿红线 + SEP-1865 switch_view_mode 闭环",
+      "status": "PASS",
+      "evidence": "逐张实图检查 420x900（AutoLoop 浅 / Subagent 浅与深）、1440x900（Subagent 浅与深）及 320x568（Subagent 浅）；确认零绿色、零溢出、复制提示显示已复制、__DOTCREW_SET_VIEW_MODE__ 生效且沙箱 iframe 正确发出 dotcrew_ui_action(switch_view_mode=subagent)。"
+    }
+  ],
+  "limitations": [
+    "尚未进行 VoiceOver 实机朗读验收；完整 Universal 2 DotCrew.app 打包、macOS 原生工具栏双向联动与独立视觉终验由 dotcrew-menubar、dot-verifier 与 dotcrew-ui-qa 接力完成。"
+  ]
+}

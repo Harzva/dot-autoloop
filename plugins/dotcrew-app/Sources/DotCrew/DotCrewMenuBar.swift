@@ -8,14 +8,15 @@ import WebKit
 
 // MARK: - Launch Intent & Live Menu State
 
-enum DotCrewLaunchAction {
+enum DotCrewLaunchAction: Equatable {
   case none
   case openSettings
-  case openObservatory
+  case openObservatory(DotCrewViewMode?)
 }
 
 enum DotCrewPreferencesKeys {
   static let autoPollIntervalSec = "DotCrew.autoPollIntervalSec"
+  static let viewMode = "DotCrew.viewMode"
 }
 
 final class DotCrewMenuState: ObservableObject {
@@ -32,6 +33,19 @@ final class DotCrewMenuState: ObservableObject {
   static func savePollInterval(_ sec: Double) {
     let clamped = max(1.0, min(60.0, sec))
     UserDefaults.standard.set(clamped, forKey: DotCrewPreferencesKeys.autoPollIntervalSec)
+  }
+
+  static func loadViewMode() -> DotCrewViewMode {
+    if let raw = UserDefaults.standard.string(forKey: DotCrewPreferencesKeys.viewMode),
+      let parsed = DotCrewViewMode(rawValue: raw)
+    {
+      return parsed
+    }
+    return .autoloop
+  }
+
+  static func saveViewMode(_ mode: DotCrewViewMode) {
+    UserDefaults.standard.set(mode.rawValue, forKey: DotCrewPreferencesKeys.viewMode)
   }
 }
 
@@ -57,21 +71,27 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
   WKScriptMessageHandler
 {
   private let service: DotCrewService
+  private let onOpenWebConsole: ((DotCrewViewMode) -> Void)?
   private let workQueue = DispatchQueue(label: "DotCrew.observatory", qos: .userInitiated)
   private var window: NSWindow?
   private var webView: WKWebView?
+  private var viewModePopup: NSPopUpButton?
   private var sourceControl: NSSegmentedControl?
   private var projectPopup: NSPopUpButton?
   private var statusLabel: NSTextField?
+  private var statusLeadingAutoLoop: NSLayoutConstraint?
+  private var statusLeadingSubagent: NSLayoutConstraint?
 
+  private var currentViewMode: DotCrewViewMode = DotCrewMenuState.loadViewMode()
   private var currentSource: CadenceSourceMode = .combined
   private var selectedProjectID: String?
   private var availableProjects: [(id: String, label: String)] = []
   private var latestPayload: DotCrewDashboardPayload?
   private var hasLoadedHTML = false
 
-  init(service: DotCrewService) {
+  init(service: DotCrewService, onOpenWebConsole: ((DotCrewViewMode) -> Void)? = nil) {
     self.service = service
+    self.onOpenWebConsole = onOpenWebConsole
     super.init()
   }
 
@@ -83,10 +103,20 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     window?.isVisible == true
   }
 
-  func showWindow() {
+  func showWindow(mode: DotCrewViewMode? = nil) {
+    let targetMode = mode ?? DotCrewMenuState.loadViewMode()
+    if mode != nil || currentViewMode != targetMode {
+      currentViewMode = targetMode
+      DotCrewMenuState.saveViewMode(targetMode)
+    }
+
     NSRunningApplication.current.activate()
     NSApp.activate()
     if let existing = window {
+      applyToolbarForViewMode(currentViewMode)
+      if hasLoadedHTML {
+        pushViewModeToWebView(currentViewMode)
+      }
       existing.deminiaturize(nil)
       existing.orderFrontRegardless()
       existing.makeKeyAndOrderFront(nil)
@@ -100,7 +130,7 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
       backing: .buffered,
       defer: false
     )
-    win.title = "DotCrew · Cadence 观测台 (v\(DotCrewInfo.version))"
+    win.title = Self.windowTitle(for: currentViewMode)
     win.minSize = NSSize(width: 440, height: 540)
     win.isReleasedWhenClosed = false
     win.delegate = self
@@ -108,9 +138,19 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     let container = NSView(frame: win.contentRect(forFrameRect: win.frame))
     container.autoresizingMask = [.width, .height]
 
-    // Compact native macOS top bar (Refresh + Source switcher + Project switcher + Export HTML)
+    // Compact native macOS top bar (ChatGPT-style mode dropdown + Source/Project controls + Refresh + Export HTML)
     let toolbarBar = NSView()
     toolbarBar.translatesAutoresizingMaskIntoConstraints = false
+
+    let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    modePopup.target = self
+    modePopup.action = #selector(viewModeChanged(_:))
+    modePopup.translatesAutoresizingMaskIntoConstraints = false
+    modePopup.addItem(withTitle: "AutoLoop · 持续总控")
+    modePopup.addItem(withTitle: "Subagent · 子智能体")
+    modePopup.selectItem(at: currentViewMode == .subagent ? 1 : 0)
+    modePopup.toolTip = "切换前台视图焦点（后台 AutoLoop 与 Subagent 双引擎始终同步在线）"
+    viewModePopup = modePopup
 
     let seg = NSSegmentedControl(
       labels: ["全部", "实时", "复盘"],
@@ -141,6 +181,11 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     refreshBtn.bezelStyle = .rounded
     refreshBtn.translatesAutoresizingMaskIntoConstraints = false
 
+    let webBtn = NSButton(title: "Web 端", target: self, action: #selector(openWebClicked))
+    webBtn.bezelStyle = .rounded
+    webBtn.toolTip = "在浏览器打开本地 Web 控制台（127.0.0.1:\(DotCrewInfo.defaultWebPort)）"
+    webBtn.translatesAutoresizingMaskIntoConstraints = false
+
     let exportBtn = NSButton(title: "导出 HTML…", target: self, action: #selector(exportHTMLClicked))
     exportBtn.bezelStyle = .rounded
     exportBtn.translatesAutoresizingMaskIntoConstraints = false
@@ -149,10 +194,12 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     sep.boxType = .separator
     sep.translatesAutoresizingMaskIntoConstraints = false
 
+    toolbarBar.addSubview(modePopup)
     toolbarBar.addSubview(seg)
     toolbarBar.addSubview(popup)
     toolbarBar.addSubview(status)
     toolbarBar.addSubview(refreshBtn)
+    toolbarBar.addSubview(webBtn)
     toolbarBar.addSubview(exportBtn)
 
     // WKWebView configured for strictly local, zero-network rendering
@@ -172,28 +219,40 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     container.addSubview(sep)
     container.addSubview(wv)
 
+    let leadingAutoLoop = status.leadingAnchor.constraint(equalTo: popup.trailingAnchor, constant: 10)
+    let leadingSubagent = status.leadingAnchor.constraint(equalTo: modePopup.trailingAnchor, constant: 12)
+    statusLeadingAutoLoop = leadingAutoLoop
+    statusLeadingSubagent = leadingSubagent
+
     NSLayoutConstraint.activate([
       toolbarBar.topAnchor.constraint(equalTo: container.topAnchor),
       toolbarBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       toolbarBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
       toolbarBar.heightAnchor.constraint(equalToConstant: 44),
 
-      seg.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 14),
+      modePopup.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 14),
+      modePopup.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+      modePopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 164),
+      modePopup.widthAnchor.constraint(lessThanOrEqualToConstant: 210),
+
+      seg.leadingAnchor.constraint(equalTo: modePopup.trailingAnchor, constant: 10),
       seg.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
 
       popup.leadingAnchor.constraint(equalTo: seg.trailingAnchor, constant: 10),
       popup.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
-      popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
-      popup.widthAnchor.constraint(lessThanOrEqualToConstant: 240),
+      popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 130),
+      popup.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
 
-      status.leadingAnchor.constraint(equalTo: popup.trailingAnchor, constant: 10),
       status.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
       status.trailingAnchor.constraint(lessThanOrEqualTo: refreshBtn.leadingAnchor, constant: -10),
 
       exportBtn.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -14),
       exportBtn.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
 
-      refreshBtn.trailingAnchor.constraint(equalTo: exportBtn.leadingAnchor, constant: -8),
+      webBtn.trailingAnchor.constraint(equalTo: exportBtn.leadingAnchor, constant: -8),
+      webBtn.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+
+      refreshBtn.trailingAnchor.constraint(equalTo: webBtn.leadingAnchor, constant: -8),
       refreshBtn.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
 
       sep.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
@@ -208,16 +267,51 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     ])
 
     win.contentView = container
+    window = win
+    applyToolbarForViewMode(currentViewMode)
     win.center()
     win.orderFrontRegardless()
     win.makeKeyAndOrderFront(nil)
-    window = win
     hasLoadedHTML = false
     reloadData()
   }
 
+  private static func windowTitle(for mode: DotCrewViewMode) -> String {
+    switch mode {
+    case .autoloop:
+      return "DotCrew · AutoLoop 复盘 (v\(DotCrewInfo.version))"
+    case .subagent:
+      return "DotCrew · Subagent 控制台 (v\(DotCrewInfo.version))"
+    }
+  }
+
+  private func applyToolbarForViewMode(_ mode: DotCrewViewMode) {
+    let isSubagent = (mode == .subagent)
+    let targetIndex = isSubagent ? 1 : 0
+    if let modePopup = viewModePopup, modePopup.indexOfSelectedItem != targetIndex {
+      modePopup.selectItem(at: targetIndex)
+    }
+    sourceControl?.isHidden = isSubagent
+    projectPopup?.isHidden = isSubagent
+    if isSubagent {
+      statusLeadingAutoLoop?.isActive = false
+      statusLeadingSubagent?.isActive = true
+    } else {
+      statusLeadingSubagent?.isActive = false
+      statusLeadingAutoLoop?.isActive = true
+    }
+    window?.title = Self.windowTitle(for: mode)
+  }
+
+  private func pushViewModeToWebView(_ mode: DotCrewViewMode) {
+    let js =
+      "if (window.__DOTCREW_SET_VIEW_MODE__) { window.__DOTCREW_SET_VIEW_MODE__('\(mode.rawValue)'); }"
+    webView?.evaluateJavaScript(js, completionHandler: nil)
+  }
+
   func reloadData() {
     guard window != nil else { return }
+    let viewMode = currentViewMode
     let source = currentSource
     let selected = selectedProjectID
     let settings = DotCrewSettings.load(from: service.paths.settingsJSON)
@@ -230,7 +324,8 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
           reportPath: settings.reportPath,
           days: 30,
           source: source,
-          selectedProject: selected
+          selectedProject: selected,
+          viewMode: viewMode
         )
         let payloadJSON = try DotJSON.encodeString(payload, pretty: false)
         DispatchQueue.main.async {
@@ -251,7 +346,9 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     if !hasLoadedHTML {
       let html = MCPAppUI.renderStandaloneHTML(
         version: DotCrewInfo.version,
-        initialPayloadJSON: rawJSON
+        initialPayloadJSON: rawJSON,
+        webAPI: false,
+        nativeHost: true
       )
       hasLoadedHTML = true
       webView?.loadHTMLString(html, baseURL: nil)
@@ -265,13 +362,24 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
       )
     }
 
+    updateStatusLabel(from: payload)
+  }
+
+  private func updateStatusLabel(from payload: DotCrewDashboardPayload) {
     let formatter = DateFormatter()
     formatter.dateFormat = "HH:mm:ss"
     let ts = formatter.string(from: Date(timeIntervalSince1970: payload.generatedAt))
-    statusLabel?.stringValue = "数据源：\(payload.cadence.source.rawValue) · \(ts)"
+    if currentViewMode == .subagent {
+      statusLabel?.stringValue =
+        "通道：\(payload.health.status) · 运行中 \(payload.health.runningCount) · \(ts)"
+    } else {
+      statusLabel?.stringValue = "数据源：\(payload.cadence.source.rawValue) · \(ts)"
+    }
   }
 
   private func syncControls(from payload: DotCrewDashboardPayload) {
+    applyToolbarForViewMode(currentViewMode)
+
     let sourceIdx: Int
     switch payload.cadence.requestedSource {
     case .live: sourceIdx = 1
@@ -307,6 +415,18 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     }
   }
 
+  @objc private func viewModeChanged(_ sender: NSPopUpButton) {
+    let nextMode: DotCrewViewMode = (sender.indexOfSelectedItem == 1) ? .subagent : .autoloop
+    guard nextMode != currentViewMode else { return }
+    currentViewMode = nextMode
+    DotCrewMenuState.saveViewMode(nextMode)
+    applyToolbarForViewMode(nextMode)
+    if hasLoadedHTML {
+      pushViewModeToWebView(nextMode)
+    }
+    reloadData()
+  }
+
   @objc private func sourceChanged(_ sender: NSSegmentedControl) {
     switch sender.selectedSegment {
     case 1: currentSource = .live
@@ -325,6 +445,10 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
 
   @objc private func refreshClicked() {
     reloadData()
+  }
+
+  @objc private func openWebClicked() {
+    onOpenWebConsole?(currentViewMode)
   }
 
   @objc private func exportHTMLClicked() {
@@ -382,6 +506,13 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
       let action = body["action"] as? String
     else { return }
 
+    if let rawViewMode = (body["view_mode"] as? String) ?? (action == "switch_view_mode" ? (body["mode"] as? String) : nil),
+      let parsedMode = DotCrewViewMode(rawValue: rawViewMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    {
+      currentViewMode = parsedMode
+      DotCrewMenuState.saveViewMode(parsedMode)
+      applyToolbarForViewMode(parsedMode)
+    }
     if let rawSource = body["source"] as? String,
       let parsed = CadenceSourceMode(rawValue: rawSource),
       parsed != .empty
@@ -395,10 +526,16 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
     }
 
     var params = body
+    if params["view_mode"] == nil {
+      params["view_mode"] = currentViewMode.rawValue
+    }
     let settings = DotCrewSettings.load(from: service.paths.settingsJSON)
     if params["report_path"] == nil, let rp = settings.reportPath, !rp.isEmpty {
       params["report_path"] = rp
     }
+    let targetViewMode = currentViewMode
+    let targetSource = currentSource
+    let targetProject = selectedProjectID
 
     workQueue.async { [weak self] in
       guard let self else { return }
@@ -408,12 +545,14 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
         let payload = try self.service.dashboardPayload(
           reportPath: settings.reportPath,
           days: 30,
-          source: self.currentSource,
-          selectedProject: self.selectedProjectID
+          source: targetSource,
+          selectedProject: targetProject,
+          viewMode: targetViewMode
         )
         DispatchQueue.main.async {
           self.latestPayload = payload
           self.syncControls(from: payload)
+          self.updateStatusLabel(from: payload)
           let safeJS = jsonStr
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
@@ -431,19 +570,44 @@ final class DotCrewObservatoryController: NSObject, NSWindowDelegate, WKNavigati
   }
 }
 
-// MARK: - Native SwiftUI Settings Window
+// MARK: - Native SwiftUI Settings Window (Gemini-Worker-Style 4-Tab Layout)
+
+private enum DotCrewSettingsTab: Int, CaseIterable {
+  case runtime = 0
+  case model = 1
+  case mcp = 2
+  case tools = 3
+
+  var title: String {
+    switch self {
+    case .runtime: return "运行与后台"
+    case .model: return "默认模型"
+    case .mcp: return "MCP 接入"
+    case .tools: return "权限与工具"
+    }
+  }
+}
 
 private struct DotCrewSettingsView: View {
   @ObservedObject var state: DotCrewMenuState
   let paths: DotCrewPaths
+  let webPort: UInt16
   let onSaved: (Double) -> Void
   let onOpenAccessibility: () -> Void
   let onOpenObservatory: () -> Void
+  let onOpenWebConsole: () -> Void
+  let onWakeChatGPT: (@escaping (Bool, String) -> Void) -> Void
 
+  @State private var selectedTab: DotCrewSettingsTab = .runtime
   @State private var reportPath: String
   @State private var defaultMode: DotMode
   @State private var defaultModel: String
   @State private var pollIntervalSec: Double
+  @State private var autostartEnabled: Bool
+  @State private var autostartLoaded: Bool
+  @State private var autostartURL: String
+  @State private var isUpdatingAutostart: Bool = false
+  @State private var isWakingChatGPT: Bool = false
   @State private var noticeText: String = ""
   @State private var noticeIsError: Bool = false
 
@@ -460,25 +624,37 @@ private struct DotCrewSettingsView: View {
   init(
     state: DotCrewMenuState,
     paths: DotCrewPaths,
+    webPort: UInt16,
     onSaved: @escaping (Double) -> Void,
     onOpenAccessibility: @escaping () -> Void,
-    onOpenObservatory: @escaping () -> Void
+    onOpenObservatory: @escaping () -> Void,
+    onOpenWebConsole: @escaping () -> Void,
+    onWakeChatGPT: @escaping (@escaping (Bool, String) -> Void) -> Void
   ) {
     self.state = state
     self.paths = paths
+    self.webPort = webPort
     self.onSaved = onSaved
     self.onOpenAccessibility = onOpenAccessibility
     self.onOpenObservatory = onOpenObservatory
+    self.onOpenWebConsole = onOpenWebConsole
+    self.onWakeChatGPT = onWakeChatGPT
     let current = DotCrewSettings.load(from: paths.settingsJSON)
+    let launchStatus = DotCrewLaunchAgent.status()
     _reportPath = State(initialValue: current.reportPath ?? "")
     _defaultMode = State(initialValue: current.defaultMode)
     _defaultModel = State(initialValue: current.defaultModel ?? "")
     _pollIntervalSec = State(initialValue: state.pollIntervalSec)
+    _autostartEnabled = State(initialValue: (launchStatus["installed"] as? Bool) ?? false)
+    _autostartLoaded = State(initialValue: (launchStatus["loaded"] as? Bool) ?? false)
+    _autostartURL = State(
+      initialValue: (launchStatus["url"] as? String) ?? "http://127.0.0.1:\(webPort)/"
+    )
   }
 
   var body: some View {
     VStack(spacing: 0) {
-      // Header strip
+      // Calm Header strip
       HStack(spacing: 12) {
         Image(nsImage: NSApp.applicationIconImage)
           .resizable()
@@ -491,171 +667,360 @@ private struct DotCrewSettingsView: View {
               .font(.caption.monospaced())
               .foregroundStyle(.secondary)
           }
-          Text("macOS 菜单栏调度器 · AutoLoop Cadence 复盘 · 反向 MCP App")
+          Text("AutoLoop 总控与 Subagent 调度 · 本地零 Token 监听")
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         Spacer()
+        Button("Web 控制台") {
+          onOpenWebConsole()
+        }
+        .buttonStyle(.bordered)
         Button("打开观测台") {
           onOpenObservatory()
         }
         .buttonStyle(.bordered)
       }
-      .padding(16)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 14)
+
+      // 4-tab segmented switcher (Gemini-Worker style)
+      Picker("设置分类", selection: $selectedTab) {
+        ForEach(DotCrewSettingsTab.allCases, id: \.self) { tab in
+          Text(tab.title).tag(tab)
+        }
+      }
+      .labelsHidden()
+      .pickerStyle(.segmented)
+      .padding(.horizontal, 16)
+      .padding(.bottom, 12)
 
       Divider()
 
       ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          // 1. Cadence & Dispatch Defaults
-          GroupBox("复盘数据源与调度默认值") {
-            VStack(alignment: .leading, spacing: 12) {
-              VStack(alignment: .leading, spacing: 6) {
-                Text("默认 report.json 路径（可选）")
-                  .font(.subheadline.weight(.medium))
-                HStack(spacing: 8) {
-                  TextField("留空时自动检测项目内 evidence/report.json", text: $reportPath)
-                    .textFieldStyle(.roundedBorder)
-                  Button("选择…") {
-                    chooseReportFile()
-                  }
-                  if !reportPath.isEmpty {
-                    Button("清除") {
-                      reportPath = ""
-                    }
-                  }
-                }
-              }
-
-              HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                  Text("默认交互模式")
-                    .font(.subheadline.weight(.medium))
-                  Picker("模式", selection: $defaultMode) {
-                    Text("Dot").tag(DotMode.dot)
-                    Text("ChatGPT").tag(DotMode.chatgpt)
-                  }
-                  .labelsHidden()
-                  .pickerStyle(.segmented)
-                  .frame(width: 180)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                  Text("默认模型（留空使用当前模型）")
-                    .font(.subheadline.weight(.medium))
-                  TextField("例如 gpt-5.4 / auto", text: $defaultModel)
-                    .textFieldStyle(.roundedBorder)
-                }
-              }
-
-              HStack(spacing: 12) {
-                Text("状态自动轮询间隔")
-                  .font(.subheadline.weight(.medium))
-                Picker("轮询间隔", selection: $pollIntervalSec) {
-                  Text("1 秒").tag(1.0)
-                  Text("2 秒").tag(2.0)
-                  Text("5 秒").tag(5.0)
-                  Text("10 秒").tag(10.0)
-                }
-                .labelsHidden()
-                .frame(width: 110)
-                Spacer()
-                Button("保存设置") {
-                  saveSettings()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(terracotta)
-              }
-            }
-            .padding(8)
-          }
-
-          // 2. One-click MCP Config Copy / Write
-          GroupBox("MCP 客户端一键配置（dotcrew）") {
-            VStack(alignment: .leading, spacing: 10) {
-              ForEach(mcpClients, id: \.id) { client in
-                HStack(spacing: 10) {
-                  VStack(alignment: .leading, spacing: 2) {
-                    Text(client.label)
-                      .font(.subheadline.weight(.medium))
-                    Text(client.subtitle)
-                      .font(.caption.monospaced())
-                      .foregroundStyle(.secondary)
-                  }
-                  Spacer()
-                  Button("复制配置") {
-                    copyMCPConfig(client: client.id, label: client.label)
-                  }
-                  .buttonStyle(.bordered)
-                  Button("写入配置") {
-                    writeMCPConfig(client: client.id, label: client.label)
-                  }
-                  .buttonStyle(.bordered)
-                  .tint(slateIndigo)
-                }
-                if client.id != mcpClients.last?.id {
-                  Divider()
-                }
-              }
-            }
-            .padding(8)
-          }
-
-          // 3. System Permissions & Local Tools
-          GroupBox("本机权限与命令行工具") {
-            VStack(alignment: .leading, spacing: 10) {
-              HStack {
-                Circle()
-                  .fill(state.accessibilityTrusted ? slateIndigo : terracotta)
-                  .frame(width: 8, height: 8)
-                Text(
-                  state.accessibilityTrusted
-                    ? "辅助功能（Accessibility）已授权"
-                    : "尚未授予辅助功能权限（只读探针与派单需要）"
-                )
-                .font(.subheadline)
-                Spacer()
-                Button("打开系统设置…") {
-                  onOpenAccessibility()
-                }
-              }
-
-              Divider()
-
-              HStack(spacing: 10) {
-                Button("安装 dotcrew CLI") {
-                  installCLI()
-                }
-                Button("同步 SKILL.md") {
-                  syncSkills()
-                }
-                Button("查看数据目录") {
-                  try? paths.ensureDataDir()
-                  NSWorkspace.shared.open(paths.dataDir)
-                }
-                Spacer()
-              }
-            }
-            .padding(8)
-          }
-
-          if !noticeText.isEmpty {
-            HStack(spacing: 8) {
-              Circle()
-                .fill(noticeIsError ? terracotta : slateIndigo)
-                .frame(width: 7, height: 7)
-              Text(noticeText)
-                .font(.caption)
-                .foregroundStyle(noticeIsError ? terracotta : .primary)
-                .textSelection(.enabled)
-            }
-            .padding(.horizontal, 4)
+        VStack(alignment: .leading, spacing: 16) {
+          switch selectedTab {
+          case .runtime:
+            runtimeTabBody
+          case .model:
+            modelTabBody
+          case .mcp:
+            mcpTabBody
+          case .tools:
+            toolsTabBody
           }
         }
         .padding(16)
       }
+
+      if !noticeText.isEmpty {
+        Divider()
+        HStack(spacing: 8) {
+          Circle()
+            .fill(noticeIsError ? terracotta : slateIndigo)
+            .frame(width: 7, height: 7)
+          Text(noticeText)
+            .font(.caption)
+            .foregroundStyle(noticeIsError ? terracotta : .primary)
+            .textSelection(.enabled)
+          Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+      }
     }
-    .frame(width: 640, height: 590)
+    .frame(width: 640, height: 540)
+  }
+
+  // MARK: - Tab 1: 运行与后台
+
+  private var runtimeTabBody: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("后台常驻与快捷操作") {
+        VStack(alignment: .leading, spacing: 12) {
+          Toggle(
+            isOn: Binding(
+              get: { autostartEnabled },
+              set: { newValue in toggleAutostart(newValue) }
+            )
+          ) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text("后台常驻与开机自启（Web 控制台 127.0.0.1:\(webPort)）")
+                .font(.subheadline.weight(.medium))
+              Text(
+                autostartEnabled
+                  ? (autostartLoaded
+                    ? "已通过 LaunchAgent 加载并常驻运行 · \(autostartURL)"
+                    : "已写入 LaunchAgent 配置 · 下次登录自动启动")
+                  : "开启后无需保持窗口打开，浏览器随时访问本地 Web 控制台"
+              )
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            }
+          }
+          .disabled(isUpdatingAutostart)
+
+          Divider()
+
+          HStack(spacing: 10) {
+            Button("打开 Web 控制台") {
+              onOpenWebConsole()
+            }
+            .buttonStyle(.bordered)
+            .tint(slateIndigo)
+
+            Button(isWakingChatGPT ? "正在唤醒…" : "唤醒 ChatGPT.app") {
+              wakeChatGPT()
+            }
+            .buttonStyle(.bordered)
+            .disabled(isWakingChatGPT)
+
+            Spacer()
+          }
+        }
+        .padding(8)
+      }
+
+      GroupBox("轮询与复盘数据源") {
+        VStack(alignment: .leading, spacing: 12) {
+          HStack(spacing: 12) {
+            Text("状态自动轮询间隔")
+              .font(.subheadline.weight(.medium))
+            Picker("轮询间隔", selection: $pollIntervalSec) {
+              Text("1 秒").tag(1.0)
+              Text("2 秒").tag(2.0)
+              Text("5 秒").tag(5.0)
+              Text("10 秒").tag(10.0)
+            }
+            .labelsHidden()
+            .frame(width: 110)
+            Spacer()
+          }
+
+          VStack(alignment: .leading, spacing: 6) {
+            Text("默认 report.json 路径（可选）")
+              .font(.subheadline.weight(.medium))
+            HStack(spacing: 8) {
+              TextField("留空时自动检测项目内 evidence/report.json", text: $reportPath)
+                .textFieldStyle(.roundedBorder)
+              Button("选择…") {
+                chooseReportFile()
+              }
+              if !reportPath.isEmpty {
+                Button("清除") {
+                  reportPath = ""
+                }
+              }
+            }
+          }
+
+          HStack {
+            Spacer()
+            Button("保存设置") {
+              saveSettings()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(terracotta)
+          }
+        }
+        .padding(8)
+      }
+    }
+  }
+
+  // MARK: - Tab 2: 默认模型
+
+  private var modelTabBody: some View {
+    GroupBox("Subagent 默认模式与模型") {
+      VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("默认交互模式")
+            .font(.subheadline.weight(.medium))
+          Picker("模式", selection: $defaultMode) {
+            Text("Dot").tag(DotMode.dot)
+            Text("ChatGPT").tag(DotMode.chatgpt)
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 220)
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+          Text("默认模型（留空跟随当前窗口模型）")
+            .font(.subheadline.weight(.medium))
+          TextField("例如 gpt-6.2-sol（免费快道）或留空", text: $defaultModel)
+            .textFieldStyle(.roundedBorder)
+          Text("提示：填入 gpt-6.2-sol 可直走免费 GPT-6.2 Sol Instant 快道；留空则自动沿用 ChatGPT.app 当前已选模型。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+          HStack(spacing: 8) {
+            Button("跟随当前模型") {
+              defaultModel = ""
+            }
+            .buttonStyle(.bordered)
+            Button("使用 gpt-6.2-sol（免费快道）") {
+              defaultMode = .chatgpt
+              defaultModel = "gpt-6.2-sol"
+            }
+            .buttonStyle(.bordered)
+            .tint(slateIndigo)
+            Spacer()
+          }
+        }
+
+        Divider()
+
+        HStack {
+          Spacer()
+          Button("保存设置") {
+            saveSettings()
+          }
+          .buttonStyle(.borderedProminent)
+          .tint(terracotta)
+        }
+      }
+      .padding(8)
+    }
+  }
+
+  // MARK: - Tab 3: MCP 接入
+
+  private var mcpTabBody: some View {
+    GroupBox("MCP 客户端一键配置（dotcrew）") {
+      VStack(alignment: .leading, spacing: 10) {
+        ForEach(mcpClients, id: \.id) { client in
+          HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(client.label)
+                .font(.subheadline.weight(.medium))
+              Text(client.subtitle)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("复制配置") {
+              copyMCPConfig(client: client.id, label: client.label)
+            }
+            .buttonStyle(.bordered)
+            Button("写入配置") {
+              writeMCPConfig(client: client.id, label: client.label)
+            }
+            .buttonStyle(.bordered)
+            .tint(slateIndigo)
+          }
+          if client.id != mcpClients.last?.id {
+            Divider()
+          }
+        }
+      }
+      .padding(8)
+    }
+  }
+
+  // MARK: - Tab 4: 权限与工具
+
+  private var toolsTabBody: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      GroupBox("辅助功能权限（macOS Accessibility）") {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(alignment: .center, spacing: 8) {
+            Circle()
+              .fill(state.accessibilityTrusted ? slateIndigo : terracotta)
+              .frame(width: 8, height: 8)
+            Text(
+              state.accessibilityTrusted
+                ? "已授权 · 只读探针与后台调度已就绪"
+                : "尚未授权 · 点击右侧按钮前往系统设置开启"
+            )
+            .font(.subheadline.weight(.medium))
+            Spacer()
+            Button(state.accessibilityTrusted ? "打开系统设置…" : "一键授权引导…") {
+              onOpenAccessibility()
+            }
+            .buttonStyle(.bordered)
+            .tint(state.accessibilityTrusted ? slateIndigo : terracotta)
+          }
+          Text("正式签名版一次授权永久有效；如曾用 ad-hoc 旧版升级开关仍亮，先点「-」移除再重勾。")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(8)
+      }
+
+      GroupBox("命令行与本地技能") {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(spacing: 10) {
+            Button("安装 dotcrew CLI") {
+              installCLI()
+            }
+            Button("同步 SKILL.md") {
+              syncSkills()
+            }
+            Button("查看数据目录") {
+              try? paths.ensureDataDir()
+              NSWorkspace.shared.open(paths.dataDir)
+            }
+            Spacer()
+          }
+          Text("数据目录：\(paths.dataDir.path)")
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+        }
+        .padding(8)
+      }
+    }
+  }
+
+  // MARK: - Actions
+
+  private func toggleAutostart(_ enable: Bool) {
+    isUpdatingAutostart = true
+    let targetPort = webPort
+    let trimmedReport = reportPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveReport = trimmedReport.isEmpty ? nil : trimmedReport
+    DispatchQueue.global(qos: .userInitiated).async {
+      do {
+        let res: [String: Any]
+        if enable {
+          res = try DotCrewLaunchAgent.enable(port: targetPort, reportPath: effectiveReport)
+        } else {
+          res = try DotCrewLaunchAgent.disable()
+        }
+        let installed = (res["installed"] as? Bool) ?? enable
+        let loaded = (res["loaded"] as? Bool) ?? false
+        let url = (res["url"] as? String) ?? "http://127.0.0.1:\(targetPort)/"
+        DispatchQueue.main.async {
+          isUpdatingAutostart = false
+          autostartEnabled = installed
+          autostartLoaded = loaded
+          autostartURL = url
+          noticeIsError = false
+          noticeText =
+            enable
+            ? "已启用后台常驻与开机自启（\(url)）。"
+            : "已关闭后台常驻与开机自启（已移除 LaunchAgent）。"
+        }
+      } catch {
+        let latest = DotCrewLaunchAgent.status()
+        DispatchQueue.main.async {
+          isUpdatingAutostart = false
+          autostartEnabled = (latest["installed"] as? Bool) ?? false
+          autostartLoaded = (latest["loaded"] as? Bool) ?? false
+          noticeIsError = true
+          noticeText = "切换后台自启失败：\(error.localizedDescription)"
+        }
+      }
+    }
+  }
+
+  private func wakeChatGPT() {
+    isWakingChatGPT = true
+    onWakeChatGPT { ok, detail in
+      isWakingChatGPT = false
+      noticeIsError = !ok
+      noticeText = detail
+    }
   }
 
   private func chooseReportFile() {
@@ -761,14 +1126,37 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let countsItem = NSMenuItem(title: "运行中 0 · 排队 0 · 待确认 0", action: nil, keyEquivalent: "")
   private let quotaItem = NSMenuItem(title: "额度 · 检查中", action: nil, keyEquivalent: "")
   private let accessibilityItem = NSMenuItem(
-    title: "打开辅助功能设置…",
+    title: "请求辅助功能授权…",
     action: #selector(openAccessibilitySettings),
     keyEquivalent: ""
   )
-  private let observatoryItem = NSMenuItem(
-    title: "打开 Cadence 观测台…",
-    action: #selector(openObservatory),
+  private let autoLoopItem = NSMenuItem(
+    title: "打开 AutoLoop 复盘…",
+    action: #selector(openAutoLoopObservatory),
     keyEquivalent: "o"
+  )
+  private let subagentItem: NSMenuItem = {
+    let item = NSMenuItem(
+      title: "打开 Subagent 控制台…",
+      action: #selector(openSubagentConsole),
+      keyEquivalent: "o"
+    )
+    item.keyEquivalentModifierMask = [.command, .shift]
+    return item
+  }()
+  private let webConsoleItem: NSMenuItem = {
+    let item = NSMenuItem(
+      title: "在浏览器打开 Web 控制台…",
+      action: #selector(openWebConsoleDefault),
+      keyEquivalent: "w"
+    )
+    item.keyEquivalentModifierMask = [.command, .option]
+    return item
+  }()
+  private let wakeChatGPTItem = NSMenuItem(
+    title: "唤醒 ChatGPT.app",
+    action: #selector(wakeChatGPTFromMenu),
+    keyEquivalent: ""
   )
   private let settingsItem = NSMenuItem(
     title: "设置…",
@@ -793,6 +1181,8 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   private var observatoryController: DotCrewObservatoryController?
   private var settingsWindow: NSWindow?
+  private var webServer: DotCrewWebServer?
+  private var webConsolePort: UInt16 = DotCrewInfo.defaultWebPort
   private var queueObserver: DotQueueObserver?
   private var activateUIObserver: DotDarwinObserver?
   private var openSettingsObserver: DotDarwinObserver?
@@ -820,7 +1210,11 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     accessibilityItem.target = self
     accessibilityItem.isHidden = AXIsProcessTrusted()
-    observatoryItem.target = self
+    autoLoopItem.target = self
+    subagentItem.target = self
+    webConsoleItem.target = self
+    wakeChatGPTItem.target = self
+    wakeChatGPTItem.isHidden = true
     settingsItem.target = self
     pauseItem.target = self
     dataDirItem.target = self
@@ -831,7 +1225,10 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     menu.addItem(quotaItem)
     menu.addItem(accessibilityItem)
     menu.addItem(.separator())
-    menu.addItem(observatoryItem)
+    menu.addItem(autoLoopItem)
+    menu.addItem(subagentItem)
+    menu.addItem(webConsoleItem)
+    menu.addItem(wakeChatGPTItem)
     menu.addItem(settingsItem)
     menu.addItem(.separator())
     menu.addItem(pauseItem)
@@ -841,6 +1238,16 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     statusItem.menu = menu
     statusItem.autosaveName = "DotCrewStatusItem"
+
+    // Start embedded loopback Web Console (`127.0.0.1:3858`) when port is available;
+    // if an external `dotcrew web` process already owns the port, reuse it seamlessly.
+    let preferredPort = Self.configuredWebPort()
+    webConsolePort = preferredPort
+    let server = DotCrewWebServer(service: service, port: preferredPort)
+    if let bound = try? server.start() {
+      webServer = server
+      webConsolePort = bound
+    }
 
     // Start background scheduler when this GUI owns worker.lock; otherwise stay live in companion mode
     // alongside an active `dotcrew mcp` or `dotcrew daemon` process and auto-promote if the lock frees.
@@ -859,7 +1266,7 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
       name: DotCrewInfo.activateUINotification,
       queue: .main
     ) { [weak self] in
-      self?.openObservatory()
+      self?.openObservatory(mode: DotCrewMenuState.loadViewMode())
     }
     openSettingsObserver = DotDarwinObserver(
       name: DotCrewInfo.openSettingsNotification,
@@ -875,16 +1282,26 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     switch launchAction {
     case .openSettings:
       openSettings()
-    case .openObservatory:
-      openObservatory()
+    case .openObservatory(let mode):
+      openObservatory(mode: mode)
     case .none:
       break
+    }
+
+    // On interactive app launch, trigger macOS's native Accessibility prompt once if not yet trusted
+    // so macOS automatically registers DotCrew.app in Privacy & Security -> Accessibility.
+    if launchAction != .none && !AXIsProcessTrusted() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        self?.requestAccessibilityPermission(openSettingsFallback: false)
+      }
     }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     refreshTimer?.invalidate()
     refreshTimer = nil
+    webServer?.stop()
+    webServer = nil
     queueObserver = nil
     activateUIObserver = nil
     openSettingsObserver = nil
@@ -895,7 +1312,7 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    openObservatory()
+    openObservatory(mode: nil)
     return true
   }
 
@@ -973,12 +1390,12 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
       if blocker == "draft_present" || blocker == "busy_or_draft" {
         return ("草稿阻塞", "!", true)
       }
-      if blocker == "chatgpt_window_minimized" {
-        return ("窗口最小化", "!", true)
+      if blocker == "chatgpt_window_minimized" || blocker == "ax_tree_not_materialized" {
+        return ("待机 · 自动唤醒", "", false)
       }
     }
     if !health.probe.appRunning {
-      return ("等待 ChatGPT", "", false)
+      return ("待机 · 自动唤醒", "", false)
     }
     if health.probe.webAreaReached && health.probe.canDrive {
       return ("已就绪", "", false)
@@ -1021,6 +1438,13 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     accessibilityItem.isHidden = trusted
+    let blockerLower = health?.blockerCode?.lowercased() ?? ""
+    let showWakeItem =
+      trusted
+      && (health?.probe.appRunning == false
+        || blockerLower == "chatgpt_window_minimized"
+        || blockerLower == "ax_tree_not_materialized")
+    wakeChatGPTItem.isHidden = !showWakeItem
     pauseItem.title = paused ? "恢复派单" : "暂停派单"
 
     guard let button = statusItem.button else { return }
@@ -1096,11 +1520,80 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   // MARK: - Actions
 
-  @objc private func openObservatory() {
-    if observatoryController == nil {
-      observatoryController = DotCrewObservatoryController(service: service)
+  private static func configuredWebPort() -> UInt16 {
+    if let raw = ProcessInfo.processInfo.environment["DOTCREW_WEB_PORT"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines),
+      let parsed = UInt16(raw),
+      parsed > 0
+    {
+      return parsed
     }
-    observatoryController?.showWindow()
+    return DotCrewInfo.defaultWebPort
+  }
+
+  private func openWebConsole(mode: DotCrewViewMode? = nil) {
+    if webServer == nil {
+      let server = DotCrewWebServer(service: service, port: webConsolePort)
+      if let bound = try? server.start() {
+        webServer = server
+        webConsolePort = bound
+      }
+    }
+    let query = mode.map { "?mode=\($0.rawValue)" } ?? ""
+    if let url = URL(string: "http://127.0.0.1:\(webConsolePort)/\(query)") {
+      NSWorkspace.shared.open(url)
+    }
+  }
+
+  private func openObservatory(mode: DotCrewViewMode?) {
+    if observatoryController == nil {
+      observatoryController = DotCrewObservatoryController(
+        service: service,
+        onOpenWebConsole: { [weak self] activeMode in
+          self?.openWebConsole(mode: activeMode)
+        }
+      )
+    }
+    observatoryController?.showWindow(mode: mode)
+  }
+
+  @objc private func openAutoLoopObservatory() {
+    openObservatory(mode: .autoloop)
+  }
+
+  @objc private func openSubagentConsole() {
+    openObservatory(mode: .subagent)
+  }
+
+  @objc private func openWebConsoleDefault() {
+    openWebConsole(mode: DotCrewMenuState.loadViewMode())
+  }
+
+  private func wakeChatGPTAsync(completion: ((Bool, String) -> Void)? = nil) {
+    pollQueue.async { [weak self] in
+      guard let self else { return }
+      do {
+        let woke = try self.service.wakeChatGPT()
+        let msg =
+          woke
+          ? "已在后台唤醒 ChatGPT.app，正在刷新实时状态。"
+          : "已尝试唤醒 ChatGPT.app，请确认辅助功能已授权。"
+        DispatchQueue.main.async {
+          completion?(woke, msg)
+          self.refreshHealthAsync()
+        }
+      } catch {
+        let msg = "唤醒 ChatGPT.app 失败：\(error.localizedDescription)"
+        DispatchQueue.main.async {
+          completion?(false, msg)
+          self.refreshHealthAsync()
+        }
+      }
+    }
+  }
+
+  @objc private func wakeChatGPTFromMenu() {
+    wakeChatGPTAsync()
   }
 
   @objc private func openSettings() {
@@ -1114,7 +1607,7 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     let win = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 640, height: 590),
+      contentRect: NSRect(x: 0, y: 0, width: 640, height: 540),
       styleMask: [.titled, .closable, .miniaturizable],
       backing: .buffered,
       defer: false
@@ -1125,6 +1618,7 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
       rootView: DotCrewSettingsView(
         state: state,
         paths: service.paths,
+        webPort: webConsolePort,
         onSaved: { [weak self] newPollSec in
           self?.scheduleRefreshTimer(interval: newPollSec)
           self?.observatoryController?.reloadData()
@@ -1133,7 +1627,13 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
           self?.openAccessibilitySettings()
         },
         onOpenObservatory: { [weak self] in
-          self?.openObservatory()
+          self?.openObservatory(mode: nil)
+        },
+        onOpenWebConsole: { [weak self] in
+          self?.openWebConsole(mode: DotCrewMenuState.loadViewMode())
+        },
+        onWakeChatGPT: { [weak self] done in
+          self?.wakeChatGPTAsync(completion: done)
         }
       )
     )
@@ -1166,12 +1666,26 @@ final class DotCrewMenuBar: NSObject, NSApplicationDelegate, NSMenuDelegate {
     NSWorkspace.shared.open(service.paths.dataDir)
   }
 
-  @objc private func openAccessibilitySettings() {
-    if let url = URL(
-      string:
-        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
-    ) {
+  private func requestAccessibilityPermission(openSettingsFallback: Bool) {
+    let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+    let trusted = AXIsProcessTrustedWithOptions(options)
+    state.accessibilityTrusted = trusted
+    updateStatusUI()
+    if trusted {
+      refreshHealthAsync()
+      return
+    }
+    if openSettingsFallback,
+      let url = URL(
+        string:
+          "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+      )
+    {
       NSWorkspace.shared.open(url)
     }
+  }
+
+  @objc private func openAccessibilitySettings() {
+    requestAccessibilityPermission(openSettingsFallback: true)
   }
 }

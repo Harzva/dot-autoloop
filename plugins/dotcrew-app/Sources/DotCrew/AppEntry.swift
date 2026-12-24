@@ -517,6 +517,226 @@ enum DotCrewClientIntegration {
   }
 }
 
+// MARK: - LaunchAgent Autostart Manager (`io.github.harzva.dotcrew.web`)
+
+enum DotCrewLaunchAgent {
+  static var label: String { DotCrewInfo.launchAgentLabel }
+
+  static func plistURL(
+    homeDir: URL = DotCrewClientIntegration.effectiveHomeDirectory()
+  ) -> URL {
+    homeDir
+      .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+      .appendingPathComponent("\(label).plist")
+  }
+
+  static func defaultLogPath(
+    homeDir: URL = DotCrewClientIntegration.effectiveHomeDirectory()
+  ) -> String {
+    DotCrewPaths.defaultDataDir(environment: [:], homeDirectory: homeDir)
+      .appendingPathComponent("web-launchd.log").path
+  }
+
+  private static func escapeXML(_ value: String) -> String {
+    value
+      .replacingOccurrences(of: "&", with: "&amp;")
+      .replacingOccurrences(of: "<", with: "&lt;")
+      .replacingOccurrences(of: ">", with: "&gt;")
+      .replacingOccurrences(of: "\"", with: "&quot;")
+      .replacingOccurrences(of: "'", with: "&apos;")
+  }
+
+  static func renderPlistXML(
+    executablePath: String = DotCrewClientIntegration.resolvedExecutablePath(),
+    port: UInt16 = DotCrewInfo.defaultWebPort,
+    reportPath: String? = nil,
+    logPath: String? = nil
+  ) -> String {
+    let resolvedLog =
+      (logPath?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+      ?? defaultLogPath()
+    var programArgs: [String] = [
+      executablePath,
+      "web",
+      "--port",
+      "\(port)",
+    ]
+    if let rp = reportPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rp.isEmpty {
+      programArgs.append(contentsOf: ["--report", rp])
+    }
+    let argsXML = programArgs.map { "    <string>\(escapeXML($0))</string>" }.joined(separator: "\n")
+    return """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+        <key>Label</key>
+        <string>\(escapeXML(label))</string>
+        <key>ProgramArguments</key>
+        <array>
+      \(argsXML)
+        </array>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>KeepAlive</key>
+        <true/>
+        <key>ProcessType</key>
+        <string>Interactive</string>
+        <key>StandardOutPath</key>
+        <string>\(escapeXML(resolvedLog))</string>
+        <key>StandardErrorPath</key>
+        <string>\(escapeXML(resolvedLog))</string>
+      </dict>
+      </plist>
+      """
+  }
+
+  private static func guiDomain() -> String {
+    "gui/\(getuid())"
+  }
+
+  @discardableResult
+  private static func runLaunchctl(_ arguments: [String]) -> (exitCode: Int32, stdout: String, stderr: String) {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    proc.arguments = arguments
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    proc.standardOutput = outPipe
+    proc.standardError = errPipe
+    do {
+      try proc.run()
+      proc.waitUntilExit()
+      let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+      return (proc.terminationStatus, out, err)
+    } catch {
+      return (127, "", error.localizedDescription)
+    }
+  }
+
+  private static func isRealUserLaunchAgentPlist(_ url: URL) -> Bool {
+    let realPlist = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/LaunchAgents/\(label).plist")
+      .standardizedFileURL.path
+    return url.standardizedFileURL.path == realPlist
+  }
+
+  private static func isLoadedInLaunchd() -> Bool {
+    runLaunchctl(["print", "\(guiDomain())/\(label)"]).exitCode == 0
+  }
+
+  private static func readConfiguredPort(from plist: URL) -> UInt16 {
+    guard let data = try? Data(contentsOf: plist),
+      let obj = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+      let args = obj["ProgramArguments"] as? [String]
+    else {
+      return DotCrewInfo.defaultWebPort
+    }
+    if let idx = args.firstIndex(of: "--port"), idx + 1 < args.count,
+      let parsed = UInt16(args[idx + 1]), parsed > 0
+    {
+      return parsed
+    }
+    return DotCrewInfo.defaultWebPort
+  }
+
+  static func status(
+    homeDir: URL = DotCrewClientIntegration.effectiveHomeDirectory(),
+    plistPath: URL? = nil
+  ) -> [String: Any] {
+    let plist = plistPath ?? plistURL(homeDir: homeDir)
+    let installed = FileManager.default.fileExists(atPath: plist.path)
+    let port = installed ? readConfiguredPort(from: plist) : DotCrewInfo.defaultWebPort
+    let loaded = isRealUserLaunchAgentPlist(plist) ? isLoadedInLaunchd() : false
+    return [
+      "installed": installed,
+      "loaded": loaded,
+      "label": label,
+      "plist_path": plist.path,
+      "port": Int(port),
+      "url": "http://127.0.0.1:\(port)/",
+    ]
+  }
+
+  @discardableResult
+  static func enable(
+    executablePath: String = DotCrewClientIntegration.resolvedExecutablePath(),
+    port: UInt16 = DotCrewInfo.defaultWebPort,
+    reportPath: String? = nil,
+    homeDir: URL = DotCrewClientIntegration.effectiveHomeDirectory(),
+    plistPath: URL? = nil
+  ) throws -> [String: Any] {
+    let fm = FileManager.default
+    let plist = plistPath ?? plistURL(homeDir: homeDir)
+    let logPath = defaultLogPath(homeDir: homeDir)
+    try fm.createDirectory(
+      at: plist.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    try fm.createDirectory(
+      at: URL(fileURLWithPath: logPath).deletingLastPathComponent(),
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+
+    let xml = renderPlistXML(
+      executablePath: executablePath,
+      port: port,
+      reportPath: reportPath,
+      logPath: logPath
+    )
+    var bytes = Data(xml.utf8)
+    bytes.append(0x0A)
+    try bytes.write(to: plist, options: .atomic)
+    try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: plist.path)
+
+    let target = "\(guiDomain())/\(label)"
+    _ = runLaunchctl(["bootout", target])
+    let boot = runLaunchctl(["bootstrap", guiDomain(), plist.path])
+    if boot.exitCode != 0 {
+      let detail = boot.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+      throw DotProblem(
+        "launchctl_bootstrap_failed",
+        message: "Failed to bootstrap LaunchAgent \(label): \(detail.isEmpty ? "exit \(boot.exitCode)" : detail)"
+      )
+    }
+
+    let loaded = isLoadedInLaunchd()
+    return [
+      "enabled": true,
+      "installed": true,
+      "loaded": loaded,
+      "label": label,
+      "plist_path": plist.path,
+      "port": Int(port),
+      "url": "http://127.0.0.1:\(port)/",
+    ]
+  }
+
+  @discardableResult
+  static func disable(
+    homeDir: URL = DotCrewClientIntegration.effectiveHomeDirectory(),
+    plistPath: URL? = nil
+  ) throws -> [String: Any] {
+    let fm = FileManager.default
+    let plist = plistPath ?? plistURL(homeDir: homeDir)
+    let target = "\(guiDomain())/\(label)"
+    _ = runLaunchctl(["bootout", target])
+    if fm.fileExists(atPath: plist.path) {
+      try fm.removeItem(at: plist)
+    }
+    let loaded = isRealUserLaunchAgentPlist(plist) ? isLoadedInLaunchd() : false
+    return [
+      "enabled": false,
+      "installed": false,
+      "loaded": loaded,
+      "label": label,
+      "plist_path": plist.path,
+    ]
+  }
+}
+
 // MARK: - Lightweight Release Self-Check (`--check`)
 
 private struct SelfCheckMockDriver: DotAXDriving {
@@ -686,21 +906,66 @@ private func runLightweightSelfCheck() throws -> String {
     "self_check_mcp_resource_read_failed"
   )
 
-  // 5. Standalone HTML render check
+  // 5. Standalone HTML render check (both AutoLoop & Subagent view modes)
   let payload = try service.dashboardPayload(
     reportPath: sampleReportURL.path,
     days: 15,
     source: .reportJSON,
-    autoDiscoverReport: false
+    autoDiscoverReport: false,
+    viewMode: .autoloop
   )
-  let html = try MCPAppUI.renderStandaloneHTML(version: DotCrewInfo.version, payload: payload)
+  let subagentPayload = try service.dashboardPayload(
+    reportPath: sampleReportURL.path,
+    days: 15,
+    source: .reportJSON,
+    autoDiscoverReport: false,
+    viewMode: .subagent
+  )
   try dotRequire(
-    html.contains("<!DOCTYPE html>") && html.contains("window.__DOTCREW_INITIAL_DATA__"),
+    payload.viewMode == .autoloop && subagentPayload.viewMode == .subagent,
+    "self_check_view_mode_failed"
+  )
+  let html = try MCPAppUI.renderStandaloneHTML(
+    version: DotCrewInfo.version,
+    payload: payload,
+    webAPI: true,
+    nativeHost: false
+  )
+  let nativeHtml = try MCPAppUI.renderStandaloneHTML(
+    version: DotCrewInfo.version,
+    payload: payload,
+    webAPI: false,
+    nativeHost: true
+  )
+  try dotRequire(
+    html.contains("<!DOCTYPE html>")
+      && html.contains("window.__DOTCREW_INITIAL_DATA__")
+      && html.contains("window.__DOTCREW_WEB_API__ = true;")
+      && nativeHtml.contains("window.__DOTCREW_NATIVE_HOST__ = true;"),
     "self_check_standalone_html_failed"
   )
 
+  // 6. LaunchAgent plist XML validation
+  let plistXML = DotCrewLaunchAgent.renderPlistXML(
+    executablePath: "/Applications/DotCrew.app/Contents/MacOS/DotCrew",
+    port: DotCrewInfo.defaultWebPort,
+    reportPath: sampleReportURL.path,
+    logPath: root.appendingPathComponent("web-launchd.log").path
+  )
+  let parsedPlist = try PropertyListSerialization.propertyList(
+    from: Data(plistXML.utf8),
+    format: nil
+  ) as? [String: Any]
+  try dotRequire(
+    parsedPlist?["Label"] as? String == DotCrewInfo.launchAgentLabel
+      && parsedPlist?["RunAtLoad"] as? Bool == true
+      && parsedPlist?["KeepAlive"] as? Bool == true
+      && parsedPlist?["ProcessType"] as? String == "Interactive",
+    "self_check_launch_agent_plist_failed"
+  )
+
   return
-    "DotCrew \(DotCrewInfo.version) self-check passed (WAL, \(tools.count) MCP tools, \(MCPAppUI.panelURI), CadenceAuditEngine)."
+    "DotCrew \(DotCrewInfo.version) self-check passed (WAL, \(tools.count) MCP tools, \(MCPAppUI.panelURI), WebConsole, LaunchAgent, CadenceAuditEngine)."
 }
 
 // MARK: - CLI Helpers
@@ -711,13 +976,17 @@ private func printHelp() {
     DotCrew \(DotCrewInfo.version) — macOS Menu-Bar App, Cadence Observatory, Zero-Token Watcher, CLI & SEP-1865 stdio MCP Server
 
     Usage:
-      DotCrew [--observatory | --settings | --background]
-                                       Launch macOS app (opens Observatory + menu-bar icon; --background keeps tray-only)
+      DotCrew [--autoloop | --subagent | --observatory | --settings | --background | --menubar-only]
+                                       Launch macOS app (opens Observatory + menu-bar icon; --autoloop / --subagent selects initial mode; --background keeps tray-only)
       dotcrew [--data-dir PATH] <command> [options]
 
     Commands:
       mcp                              Run pure JSON-RPC 2.0 MCP server over stdio (12 tools + ui://dotcrew/panel.html)
-      daemon | serve [--poll SEC]      Run headless background scheduler daemon (acquires worker.lock)
+      web | serve [--port 3858] [--mode autoloop|subagent] [--report FILE] [--open] [--no-scheduler] [--poll SEC]
+                                       Run local loopback Web Console (`http://127.0.0.1:<port>`) + optional background scheduler
+      autostart <on|off|status> [--port 3858] [--report FILE] [--json]
+                                       Install, remove, or inspect LaunchAgent background autostart (`io.github.harzva.dotcrew.web`)
+      daemon [--poll SEC]              Run headless background scheduler daemon (acquires worker.lock)
       health [--window TITLE] [--pid PID] [--json]
                                        Read-only health check (SQLite WAL, ChatGPT AX probe, queue & quota state)
       doctor [--window TITLE] [--pid PID] [--json]
@@ -725,7 +994,7 @@ private func printHelp() {
       probe [--window TITLE] [--pid PID] [--json]
                                        Read-only live AX WebArea penetration dump & quota check (zero clicks/writes)
       cadence [--report FILE] [--days N] [--source combined|live|report_json] [--project ID]
-              [--export-html FILE] [--json]
+              [--view-mode autoloop|subagent] [--export-html FILE] [--json]
                                        Compute AutoLoop Cadence Audit JSON or export standalone editorial HTML
       submit [--mode dot|chatgpt] [--model MODEL] [--sol] [--allow-free-fallback]
              [--project DIR] [--timeout SEC] [--request-id ID] [--window TITLE] [--pid PID]
@@ -888,6 +1157,99 @@ private func runDoctor(
   ]
 }
 
+// MARK: - Local Loopback Web Console Server Runner
+
+private func runWebConsole(
+  service: DotCrewService,
+  port: UInt16,
+  viewMode: DotCrewViewMode,
+  reportPath: String?,
+  openBrowser: Bool,
+  enableScheduler: Bool,
+  pollSec: Double
+) throws -> Int32 {
+  let webServer = DotCrewWebServer(
+    service: service,
+    port: port,
+    defaultReportPath: reportPath,
+    defaultViewMode: viewMode
+  )
+  let boundPort = try webServer.start()
+  defer { webServer.stop() }
+
+  var daemonScheduler: DotCrewScheduler?
+  var ownsScheduler = false
+  var recovered = 0
+  if enableScheduler && AXIsProcessTrusted() && service.scheduler.acquireDaemonLock() {
+    ownsScheduler = true
+    recovered = (try? service.scheduler.bootstrap()) ?? 0
+    let scheduler = DotCrewScheduler(
+      store: service.store,
+      driver: service.driver,
+      paths: service.paths,
+      settings: service.settings,
+      probeWhenIdle: false
+    )
+    scheduler.start(pollIntervalSec: pollSec)
+    daemonScheduler = scheduler
+  }
+  defer {
+    daemonScheduler?.stop()
+    if ownsScheduler {
+      service.scheduler.releaseDaemonLock()
+    }
+  }
+
+  signal(SIGINT, SIG_IGN)
+  signal(SIGTERM, SIG_IGN)
+
+  let mainRunLoop = CFRunLoopGetMain()
+  let sigQueue = DispatchQueue(label: "DotCrew.web.signals")
+  let sigintSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
+  let sigtermSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
+  let stopMainLoop = {
+    if let mainRunLoop {
+      CFRunLoopStop(mainRunLoop)
+    }
+  }
+  sigintSrc.setEventHandler(handler: stopMainLoop)
+  sigtermSrc.setEventHandler(handler: stopMainLoop)
+  sigintSrc.resume()
+  sigtermSrc.resume()
+
+  let urlString =
+    viewMode == .subagent
+    ? "http://127.0.0.1:\(boundPort)/?mode=subagent"
+    : "http://127.0.0.1:\(boundPort)/"
+
+  let startupInfo: [String: Any] = [
+    "event": "web_started",
+    "version": DotCrewInfo.version,
+    "pid": Int(ProcessInfo.processInfo.processIdentifier),
+    "url": urlString,
+    "port": Int(boundPort),
+    "mode": viewMode.rawValue,
+    "accessibility_trusted": AXIsProcessTrusted(),
+    "scheduler_owned": ownsScheduler,
+    "interrupted_marked_unconfirmed": recovered,
+  ]
+  if let line = try? DotJSON.format(startupInfo, pretty: false) {
+    fputs("\(line)\n", stderr)
+    fflush(stderr)
+  }
+
+  if openBrowser, let url = URL(string: urlString) {
+    DispatchQueue.main.async {
+      NSWorkspace.shared.open(url)
+    }
+  }
+
+  CFRunLoopRun()
+  sigintSrc.cancel()
+  sigtermSrc.cancel()
+  return 0
+}
+
 // MARK: - Headless Daemon Runner
 
 private func runDaemon(service: DotCrewService, pollSec: Double) throws -> Int32 {
@@ -905,7 +1267,7 @@ private func runDaemon(service: DotCrewService, pollSec: Double) throws -> Int32
     driver: service.driver,
     paths: service.paths,
     settings: service.settings,
-    probeWhenIdle: true
+    probeWhenIdle: false
   )
 
   signal(SIGINT, SIG_IGN)
@@ -1000,6 +1362,62 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
 
   // Commands that do NOT require instantiating QueueStore or DotAXEngine
   switch cmd {
+  case "autostart":
+    var subcommand: String?
+    var port = DotCrewInfo.defaultWebPort
+    var reportFile: String?
+    var pretty = true
+    var i = 0
+    while i < rest.count {
+      let a = rest[i]
+      switch a {
+      case "--port":
+        guard let p = UInt16(try nextFlagValue(rest, index: &i, flag: a)), p > 0 else {
+          throw CLIUsageError("Invalid --port value (must be 1..65535)")
+        }
+        port = p
+      case "--report":
+        reportFile = resolveUserPath(try nextFlagValue(rest, index: &i, flag: a))
+      case "--json", "--compact":
+        pretty = false
+      case "--pretty":
+        pretty = true
+      default:
+        if a.hasPrefix("--") {
+          throw CLIUsageError("Unknown option for autostart: \(a)")
+        }
+        if subcommand == nil {
+          subcommand = a.lowercased()
+        } else {
+          throw CLIUsageError("Unexpected argument for autostart: \(a)")
+        }
+      }
+      i += 1
+    }
+    guard let subcommand else {
+      throw CLIUsageError(
+        "Usage: dotcrew autostart <on|off|status> [--port 3858] [--report FILE] [--json]"
+      )
+    }
+    switch subcommand {
+    case "status":
+      try printDictJSON(DotCrewLaunchAgent.status(), pretty: pretty)
+      return 0
+    case "on", "enable":
+      let effectiveReport = reportFile ?? DotCrewSettings.load(from: paths.settingsJSON).reportPath
+      let out = try DotCrewLaunchAgent.enable(port: port, reportPath: effectiveReport)
+      try printDictJSON(out, pretty: pretty)
+      return 0
+    case "off", "disable":
+      let out = try DotCrewLaunchAgent.disable()
+      try printDictJSON(out, pretty: pretty)
+      return 0
+    default:
+      throw CLIUsageError(
+        "Unknown autostart action '\(subcommand)'. Use on, off, or status."
+      )
+    }
+
   case "install-cli":
     var targetDir: URL?
     var pretty = true
@@ -1168,7 +1586,7 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     CFRunLoopRun()
     return 0
 
-  case "daemon", "serve":
+  case "daemon":
     var pollSec = 1.0
     var i = 0
     while i < rest.count {
@@ -1185,10 +1603,71 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
     }
     return try runDaemon(service: service, pollSec: pollSec)
 
+  case "web", "serve":
+    var port = DotCrewInfo.defaultWebPort
+    if let envPort = ProcessInfo.processInfo.environment["DOTCREW_WEB_PORT"],
+      let parsed = UInt16(envPort.trimmingCharacters(in: .whitespacesAndNewlines)),
+      parsed > 0
+    {
+      port = parsed
+    }
+    var viewMode = DotCrewViewMode.autoloop
+    var reportPath: String?
+    var openBrowser = false
+    var enableScheduler = true
+    var noWeb = false
+    var pollSec = 1.0
+    var i = 0
+    while i < rest.count {
+      let a = rest[i]
+      switch a {
+      case "--port", "-p":
+        guard let v = UInt16(try nextFlagValue(rest, index: &i, flag: a)) else {
+          throw CLIUsageError("Invalid --port value (expected 0..65535)")
+        }
+        port = v
+      case "--mode", "--view-mode":
+        let raw = try nextFlagValue(rest, index: &i, flag: a).lowercased()
+        guard let parsed = DotCrewViewMode(rawValue: raw) else {
+          throw CLIUsageError("Invalid --mode '\(raw)' (use autoloop or subagent)")
+        }
+        viewMode = parsed
+      case "--report":
+        reportPath = resolveUserPath(try nextFlagValue(rest, index: &i, flag: a))
+      case "--open":
+        openBrowser = true
+      case "--no-scheduler":
+        enableScheduler = false
+      case "--no-web":
+        noWeb = true
+      case "--poll":
+        guard let v = Double(try nextFlagValue(rest, index: &i, flag: a)), v > 0 else {
+          throw CLIUsageError("Invalid --poll value")
+        }
+        pollSec = v
+      default:
+        throw CLIUsageError("Unknown option for \(cmd): \(a)")
+      }
+      i += 1
+    }
+    if noWeb {
+      return try runDaemon(service: service, pollSec: pollSec)
+    }
+    return try runWebConsole(
+      service: service,
+      port: port,
+      viewMode: viewMode,
+      reportPath: reportPath,
+      openBrowser: openBrowser,
+      enableScheduler: enableScheduler,
+      pollSec: pollSec
+    )
+
   case "cadence":
     var reportFile: String?
     var days = 30
     var source = CadenceSourceMode.combined
+    var viewMode = DotCrewViewMode.autoloop
     var projectID: String?
     var exportHTMLPath: String?
     var pretty = true
@@ -1209,6 +1688,12 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
           throw CLIUsageError("Invalid --source '\(raw)' (use combined, live, or report_json)")
         }
         source = parsed
+      case "--view-mode":
+        let raw = try nextFlagValue(rest, index: &i, flag: a).lowercased()
+        guard let parsed = DotCrewViewMode(rawValue: raw) else {
+          throw CLIUsageError("Invalid --view-mode '\(raw)' (use autoloop or subagent)")
+        }
+        viewMode = parsed
       case "--project":
         projectID = try nextFlagValue(rest, index: &i, flag: a)
       case "--export-html":
@@ -1228,7 +1713,8 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
         reportPath: reportFile,
         days: days,
         source: source,
-        selectedProject: projectID
+        selectedProject: projectID,
+        viewMode: viewMode
       )
       let html = try MCPAppUI.renderStandaloneHTML(version: DotCrewInfo.version, payload: payload)
       let outURL = URL(fileURLWithPath: exportHTMLPath)
@@ -1242,6 +1728,7 @@ private func runCLI(_ rawArgs: [String]) throws -> Int32 {
         [
           "exported": outURL.path,
           "source": payload.cadence.source.rawValue,
+          "view_mode": payload.viewMode.rawValue,
           "timeline_items": payload.cadence.timeline.count,
           "clock_matrices": payload.cadence.clockMatrices.count,
           "bytes": data.count,
@@ -1642,6 +2129,8 @@ public func runDotCrewMain() -> Never {
     && (effectiveArgs.isEmpty
       || effectiveArgs == ["--settings"]
       || effectiveArgs == ["--observatory"]
+      || effectiveArgs == ["--autoloop"]
+      || effectiveArgs == ["--subagent"]
       || effectiveArgs == ["--background"]
       || effectiveArgs == ["--menubar-only"])
 
@@ -1652,15 +2141,23 @@ public func runDotCrewMain() -> Never {
       launchAction = .openSettings
     } else if effectiveArgs == ["--background"] || effectiveArgs == ["--menubar-only"] {
       launchAction = .none
+    } else if effectiveArgs == ["--autoloop"] {
+      launchAction = .openObservatory(.autoloop)
+    } else if effectiveArgs == ["--subagent"] {
+      launchAction = .openObservatory(.subagent)
     } else {
       // Opening DotCrew.app directly from Finder / Spotlight / Launchpad opens the Observatory
-      // immediately alongside the menu-bar icon so the app is unmistakably alive and usable.
-      launchAction = .openObservatory
+      // immediately alongside the menu-bar icon (restoring the last selected view mode).
+      launchAction = .openObservatory(nil)
     }
 
     let paths = DotCrewPaths.current
     guard let guiLockFD = acquireGUILock(at: paths) else {
-      // Another DotCrew.app GUI instance is already running: ask it to surface its window cleanly.
+      // Another DotCrew.app GUI instance is already running: persist requested mode (if any)
+      // and ask the running instance to surface its window cleanly.
+      if case .openObservatory(let requestedMode) = launchAction, let requestedMode {
+        DotCrewMenuState.saveViewMode(requestedMode)
+      }
       if launchAction == .openSettings {
         DotQueueNotify.postOpenSettings()
       } else {

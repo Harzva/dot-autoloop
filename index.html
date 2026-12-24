@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="DotCrew 双模协作：AutoLoop 模式由 Dot 总指挥持续推进多轮任务；Subagent 模式通过 DotCrew.app 让 Antigravity、Codex、Claude Code 反向调用本机 ChatGPT.app（含免费 GPT-6.2 Sol Instant 快道）。">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; img-src 'self'; form-action 'none'; base-uri 'none'">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<title>DotCrew · AutoLoop 协作指令与进度</title>
+<title>DotCrew · AutoLoop 与 Subagent 双模协作</title>
 <style>
 :root{color-scheme:light dark;--page:#fff;--ink:#202123;--text:#4e5052;--muted:#646669;--soft:#f7f8f9;--line:#e8e9eb;--hover:#f3f3f3;--cta:#191c1d;--invert:#fff;--blue:#3456bd;--bad:#ae3421;--on:#eeefef}
 @media(prefers-color-scheme:dark){:root{--page:#111315;--ink:#fafafc;--text:#d9dbdf;--muted:#aeb2ba;--soft:#1b1e22;--on:#32363d;--line:#303339;--hover:#262a30;--cta:#eceef1;--invert:#121416;--blue:#a2bcff;--bad:#ffad96}}
@@ -15,22 +16,28 @@ header,main,footer{width:min(1060px,90%);margin:auto}
 header,nav,.row,.brand,.status,button,.fileLabel{display:flex;align-items:center}
 header,.row{justify-content:space-between;gap:12px}
 header{padding:26px 0;border-bottom:1px solid var(--line)}
-.brand{gap:10px;letter-spacing:-.6px;font-size:20px;font-weight:690;color:var(--ink)}
+.brand{gap:10px;letter-spacing:-.6px;font-size:20px;font-weight:690;color:var(--ink);flex-shrink:0}
 .brand svg{color:var(--blue)}
-.status{gap:7px;font-size:14px;color:var(--muted)}
-nav{gap:5px}
+.status{gap:7px;font-size:14px;color:var(--muted);flex-shrink:0}
+nav{gap:4px}
+nav button,nav a{white-space:nowrap}
 button,.fileLabel,input,textarea,select{font:inherit;color:var(--ink);border:0;box-shadow:none}
-button,.fileLabel{justify-content:center;cursor:pointer;min-height:44px;gap:7px;font-size:15px;font-weight:540;background:transparent;padding:8px 14px;border-radius:8px}
+button,.fileLabel{justify-content:center;cursor:pointer;min-height:44px;gap:7px;font-size:15px;font-weight:540;background:transparent;padding:8px 13px;border-radius:8px}
 button:hover,.fileLabel:hover{background:var(--hover)}
 button[aria-pressed=true]{color:var(--ink);background:var(--on);font-weight:650}
-button[aria-pressed=true]::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--blue)}
+button[aria-pressed=true]::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--blue);flex-shrink:0}
 :focus-visible,.fileLabel:focus-within{outline:3px solid var(--blue);outline-offset:3px}
-h1,h2,p{margin:0}h1,h2,label,legend,strong{color:var(--ink)}
+h1,h2,p{margin:0}h1,h2,label,legend,strong,th{color:var(--ink)}
 h1{font-size:clamp(27px,4vw,37px);line-height:1.28;font-weight:660;letter-spacing:-1px}
 h2{font-size:18px;font-weight:630}
-.intro{margin:44px 0 32px}.intro p{margin-top:9px;color:var(--muted);font-size:15px}
+.intro{margin:36px 0 28px}.intro p{margin-top:9px;color:var(--muted);font-size:15px;max-width:74ch}
+.intro .subNote{margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;font-size:14px}
+.inlineAction{min-height:44px;padding:6px 0;font-size:14px;font-weight:560;color:var(--blue)}
+.inlineAction:hover{background:transparent;text-decoration:underline;text-underline-offset:4px}
 .columns{display:grid;grid-template-columns:42% 1fr;gap:8%;align-items:start}
-section,aside,.columns>*{min-width:0}
+.subCols{display:grid;grid-template-columns:1.15fr 1fr;gap:6%;align-items:start;margin-top:34px}
+.subCols .colHead{min-height:44px}
+section,aside,.columns>*,.subCols>*{min-width:0}
 label,legend{display:block;font-weight:570;font-size:15px;margin-bottom:9px}
 fieldset{margin:0;padding:0;border:0;min-width:0}legend{padding:0}
 input,select,textarea,.seg{display:block;border-radius:9px;background:var(--soft);padding:11px 14px;width:100%;line-height:1.6;min-width:0}
@@ -38,19 +45,24 @@ textarea{resize:vertical;min-height:96px;display:block}
 input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
 .seg{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px}
 .seg button{padding:6px 1px;gap:4px}
+.clientSeg{display:flex;flex-wrap:wrap;gap:4px;border-radius:9px;background:var(--soft);padding:4px;margin-top:12px}
+.clientSeg button{flex:1 1 auto;padding:8px 10px;font-size:14px;white-space:nowrap}
 .form{display:grid;gap:23px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
 .help,footer,.sub{font-size:14px;color:var(--muted)}
 .help{margin-top:7px} .sub{margin-top:13px}
 #preview{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:19px;font-size:16px;line-height:1.76;color:var(--text);user-select:text}
 .primary,.primary:hover{background:var(--cta);color:var(--invert);padding:10px 18px}
+.primary,.quietBtn{white-space:nowrap;flex-shrink:0}
 .primary:hover{opacity:.86}
-#feedback{font-size:14px;color:var(--blue);margin-top:12px;min-height:23px}
-.error,#feedback.error{color:var(--bad)}
+.quietBtn{background:var(--soft);color:var(--ink);padding:10px 15px}
+.quietBtn:hover{background:var(--on)}
+#feedback,.feedbackLine{font-size:14px;color:var(--blue);margin-top:12px;min-height:23px}
+.error,#feedback.error,.feedbackLine.error{color:var(--bad)}
 button:disabled{cursor:default;opacity:.55}
 footer{margin-top:52px;padding:20px 0 34px;border-top:1px solid var(--line)}
 [hidden]{display:none!important}
-#board .intro{margin-bottom:20px}
+#board .intro,#subagent .intro{margin-bottom:24px}
 #board .actions,.actions>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
 #board .actions{justify-content:space-between;gap:12px;margin:25px 0}
 .fileLabel{margin:0;background:var(--cta);color:var(--invert);position:relative}
@@ -67,32 +79,47 @@ footer{margin-top:52px;padding:20px 0 34px;border-top:1px solid var(--line)}
 .task .warn{color:var(--bad)}
 #note{margin-top:22px;overflow-wrap:anywhere}
 details{margin-top:22px}summary{cursor:pointer;min-height:44px;padding:8px 0;color:var(--ink)}
-@media(max-width:850px){.columns{grid-template-columns:1fr 1fr;gap:5%}.status{display:none}.seg button{font-size:14px}.pair{gap:12px}.intro{margin-top:33px}.primary{padding:9px 13px}}
-@media(max-width:700px){header{padding:17px 0;flex-wrap:wrap}.brand{font-size:18px;gap:6px}.brand svg{width:26px}nav{gap:0}nav button{padding:6px 9px;font-size:14px}.columns{display:block}aside{margin-top:28px}.form{gap:19px}.intro{margin:25px 0 23px}.task{grid-template-columns:25px 1fr auto;gap:6px 9px}.rel{grid-column:2/-1}.rel:empty{display:none}footer{margin-top:30px}#board .actions{margin:18px 0}.task .state{font-size:14px}}
-@media(max-width:370px){header{gap:8px}.brand{font-size:16px}.brand svg{width:22px}nav button{padding:6px}button[aria-pressed=true]::before{display:none}.pair{grid-template-columns:1fr}.seg button{font-size:14px}.task{grid-template-columns:22px 1fr}.task .state{grid-column:2}.intro h1{font-size:25px}}
-@media(forced-colors:active){button[aria-pressed=true]{text-decoration:underline}button,.fileLabel,select,input,textarea{border:1px solid ButtonText}#rail div{background:Highlight}}
-nav a{display:flex;align-items:center;min-height:44px;color:var(--blue);font-size:15px;font-weight:540;text-decoration:none;padding:6px 12px;border-radius:8px}
+.modeTable{width:100%;border-collapse:collapse;margin-top:12px;font-size:15px}
+.modeTable th,.modeTable td{text-align:left;vertical-align:top;padding:13px 14px 13px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.modeTable th{font-size:14px;font-weight:610;color:var(--muted);padding-top:4px}
+.modeTable td:first-child{font-weight:620;color:var(--ink);white-space:nowrap;width:16%}
+.modeTable td:nth-child(2){font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);width:32%}
+.modeTable th:last-child,.modeTable td:last-child{padding-right:0}
+.cmdHead{margin-top:18px}
+.cmd{margin:12px 0 0;padding:13px 15px;border-radius:9px;background:var(--soft);font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.doc-links{display:flex;flex-wrap:wrap;align-items:center;gap:6px 24px;margin-top:30px;padding-top:20px;border-top:1px solid var(--line)}
+.doc-links a{display:inline-flex;align-items:center;min-height:44px;padding:6px 0;border-radius:6px;color:var(--blue);font-size:15px;font-weight:540;text-decoration:none}
+.doc-links a:hover{text-decoration:underline;text-underline-offset:4px}
+nav a{display:flex;align-items:center;min-height:44px;color:var(--blue);font-size:15px;font-weight:540;text-decoration:none;padding:6px 11px;border-radius:8px}
 nav a:hover{background:var(--hover)}
-@media(max-width:700px){nav a{font-size:14px;padding:6px 9px}}
-@media(max-width:390px){nav a,nav button{padding:6px 5px}.brand{gap:4px;font-size:16px}.brand svg{width:22px}header{gap:4px}}
-@media(max-width:465px){header{justify-content:center;padding:10px 0 6px}nav{justify-content:space-around;width:100%}}
+@media(max-width:960px){.status{display:none}}
+@media(max-width:850px){.columns{grid-template-columns:1fr 1fr;gap:5%}.subCols{grid-template-columns:1fr;gap:28px}.seg button{font-size:14px}.pair{gap:12px}.intro{margin-top:30px}.primary{padding:9px 13px}}
+@media(max-width:700px){header{padding:16px 0;flex-wrap:wrap;gap:10px}.brand{font-size:18px;gap:6px}.brand svg{width:26px}nav{width:100%;flex-wrap:wrap;gap:4px}nav button,nav a{padding:6px 9px;font-size:14px}.columns{display:block}aside{margin-top:28px}.form{gap:19px}.intro{margin:24px 0 22px}.task{grid-template-columns:25px 1fr auto;gap:6px 9px}.rel{grid-column:2/-1}.rel:empty{display:none}footer{margin-top:30px}#board .actions{margin:18px 0}.task .state{font-size:14px}.modeTable thead{display:none}.modeTable,.modeTable tbody,.modeTable tr,.modeTable td{display:block;width:100%}.modeTable tr{padding:12px 0;border-bottom:1px solid var(--line)}.modeTable td{border-bottom:0;padding:3px 0}.modeTable td:first-child,.modeTable td:nth-child(2){width:auto;white-space:normal}.modeTable td[data-label]::before{content:attr(data-label);display:block;font:560 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:var(--muted);margin-top:6px}.modeTable td:first-child::before{display:none}.doc-links a{font-size:14px}}
+@media(max-width:560px){.clientSeg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.clientSeg button{padding:8px 6px}.row{flex-wrap:wrap}}
+@media(max-width:390px){header{gap:6px;padding:12px 0}.brand{gap:5px;font-size:16px}.brand svg{width:22px}nav button,nav a{padding:6px 7px;font-size:14px}.clientSeg button{padding:7px 4px;font-size:13.5px}}
+@media(max-width:370px){button[aria-pressed=true]::before{display:none}.pair{grid-template-columns:1fr}.seg button{font-size:14px}.task{grid-template-columns:22px 1fr}.task .state{grid-column:2}.intro h1{font-size:25px}}
+@media(forced-colors:active){button[aria-pressed=true]{text-decoration:underline}button,.fileLabel,select,input,textarea,.cmd{border:1px solid ButtonText}#rail div{background:Highlight}}
 </style>
 </head>
 <body>
 <header>
 <div class="brand"><svg width="33" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M8 7.2A11 11 0 1 1 5.1 18M4 12l4-5 5 4" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="16" cy="16" r="4.5" fill="currentColor"/></svg>DotCrew</div>
-<nav aria-label="页面"><button id="editTab" aria-pressed="true" aria-controls="editor">写指令</button><button id="viewTab" aria-pressed="false" aria-controls="board">看进度</button><a href="story.html">看实录</a><a href="scenes.html">场景库</a></nav>
+<nav aria-label="页面"><button type="button" id="editTab" aria-pressed="true" aria-controls="editor">AutoLoop 写指令</button><button type="button" id="viewTab" aria-pressed="false" aria-controls="board">看进度</button><button type="button" id="subagentTab" aria-pressed="false" aria-controls="subagent">Subagent 接入</button><a href="story.html">看实录</a><a href="scenes.html">场景库</a></nav>
 <div class="status"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>仅在浏览器处理</div>
 </header>
 <main>
 <section id="editor" aria-labelledby="writeTitle">
-<div class="intro"><h1 id="writeTitle">让 Dot 接着做</h1><p>在电脑上打开 ChatGPT，点进 Dot 的个人页，允许访问这台电脑。</p></div>
+<div class="intro">
+<h1 id="writeTitle">让 Dot 接着做</h1>
+<p>DotCrew 提供两种互补模式：<strong>AutoLoop 模式</strong>（由 Dot 总指挥持续推进多轮任务）与 <strong>Subagent 模式</strong>（通过 <code>DotCrew.app</code> 让 Antigravity、Codex、Claude Code 反向调用本机 <code>ChatGPT.app</code>，含免费 <code>GPT-6.2 Sol Instant</code> 快道，并可把跨账号里程碑回传给 Dot）。</p>
+<p class="subNote"><span>在电脑上打开 ChatGPT 进入 Dot 个人页，允许访问这台电脑即可发令。</span><button type="button" class="inlineAction" id="toSubagent">切到 Subagent 接入 →</button></p>
+</div>
 <div class="columns">
 <div class="form">
 <fieldset><legend>任务方式</legend>
 <div class="seg" id="modes">
-<button data-mode="probe" aria-pressed="true">试读</button><button data-mode="run" aria-pressed="false">推进</button>
-<button data-mode="resume" aria-pressed="false">恢复</button><button data-mode="schedule" aria-pressed="false">定时</button><button data-mode="pause" aria-pressed="false">暂停</button>
+<button type="button" data-mode="probe" aria-pressed="true">试读</button><button type="button" data-mode="run" aria-pressed="false">推进</button>
+<button type="button" data-mode="resume" aria-pressed="false">恢复</button><button type="button" data-mode="schedule" aria-pressed="false">定时</button><button type="button" data-mode="pause" aria-pressed="false">暂停</button>
 </div></fieldset>
 <div id="projectField"><label for="project">项目目录</label>
 <input id="project" placeholder="~/Projects/dot-autoloop" spellcheck="false" autocomplete="off">
@@ -105,7 +132,7 @@ nav a:hover{background:var(--hover)}
 <p class="help" id="hint"></p>
 </div>
 <aside aria-label="预览">
-<div class="row"><h2>指令预览</h2><button class="primary" id="copy"><svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>复制指令</button></div>
+<div class="row"><h2>指令预览</h2><button type="button" class="primary" id="copy"><svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>复制指令</button></div>
 <div id="preview" tabindex="0"></div>
 <p id="feedback" role="status"></p>
 </aside>
@@ -113,7 +140,7 @@ nav a:hover{background:var(--hover)}
 </section>
 <section id="board" hidden aria-labelledby="boardTitle">
 <div class="intro"><h1 id="boardTitle">任务进度</h1><p>查看某一刻的计划与占用。导入快照不会执行任务，也不会连接你的会话。</p></div>
-<div class="actions"><div><button id="sample" aria-pressed="true">中断示例</button><button id="clear">清空</button></div>
+<div class="actions"><div><button type="button" id="sample" aria-pressed="true">中断示例</button><button type="button" id="clear">清空</button></div>
 <label class="fileLabel">导入 JSON 快照<input id="file" type="file" accept=".json,application/json"></label></div>
 <p id="fileMessage" role="status"></p>
 <div id="summary" hidden><div class="row"><strong id="count"></strong><span class="help" id="source"></span></div>
@@ -123,8 +150,60 @@ nav a:hover{background:var(--hover)}
 <p class="sub"><code>python3 -B dotloop.py next examples/interrupted.json --json &gt; progress.local.json</code></p>
 </details>
 </section>
+<section id="subagent" hidden aria-labelledby="subagentTitle">
+<div class="intro">
+<h1 id="subagentTitle">把本机 ChatGPT 接成 Subagent</h1>
+<p>安装原生 Swift 菜单栏应用 <code>DotCrew.app</code>（macOS 14+），让 Antigravity、Codex、Claude Code 安全反向调用本机 <code>ChatGPT.app</code>，支持免费 <code>GPT-6.2 Sol Instant</code> 快道与 0-Token 本地守望，并可将跨账号里程碑回传给 Dot。</p>
+</div>
+<div>
+<h2 id="compareTitle">两种互补模式</h2>
+<table class="modeTable" aria-labelledby="compareTitle">
+<thead><tr><th scope="col">模式</th><th scope="col">驱动方向</th><th scope="col">核心能力与协同机制</th></tr></thead>
+<tbody>
+<tr>
+<td data-label="模式">AutoLoop 模式</td>
+<td data-label="驱动方向">人 → Dot → 本机工具</td>
+<td data-label="核心能力与协同机制">Dot 总指挥持续推进长周期多轮任务：断点续跑、事件触发汇报、跨账号接力与 A/B/C 节奏复盘；与 Subagent 共用本机 SQLite WAL 队列并始终同时在线。</td>
+</tr>
+<tr>
+<td data-label="模式">Subagent 模式</td>
+<td data-label="驱动方向">AGY / Codex / Claude → DotCrew.app → ChatGPT.app</td>
+<td data-label="核心能力与协同机制">原生 Swift AX + stdio MCP 反向调用本机 ChatGPT.app：免费 GPT-6.2 Sol Instant 快道（<code>--sol</code>）、0-Token <code>watch</code>、<code>unconfirmed</code> 绝不重发与草稿保护；与 AutoLoop 共享 SQLite WAL 并同步在线，可反向回传里程碑给 Dot。</td>
+</tr>
+</tbody>
+</table>
+<p class="help">DotCrew.app 顶部切换只改变前台视图焦点，后台 AutoLoop 与 Subagent 双引擎共用同一份 SQLite WAL 并始终同时在线。</p>
+</div>
+<div class="subCols">
+<div>
+<div class="row colHead"><h2>接入主 Coding Agent（MCP）</h2></div>
+<div class="clientSeg" id="clients" role="group" aria-label="选择要接入的客户端">
+<button type="button" data-client="agy" aria-pressed="true">Antigravity (AGY)</button>
+<button type="button" data-client="codex" aria-pressed="false">Codex CLI</button>
+<button type="button" data-client="claude" aria-pressed="false">Claude Code</button>
+<button type="button" data-client="cursor" aria-pressed="false">Cursor / JSON</button>
+</div>
+<div class="row cmdHead"><span class="help" id="clientLabel">接入命令 · Antigravity (AGY)</span><button type="button" class="primary" id="copyMcp"><svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.8" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V3H3v12h2"/></svg>复制接入命令</button></div>
+<pre id="mcpPreview" class="cmd" tabindex="0"></pre>
+<p class="help" id="mcpHint"></p>
+<p id="mcpFeedback" class="feedbackLine" role="status"></p>
+</div>
+<div>
+<div class="row colHead"><h2>免费快道：GPT-6.2 Sol Instant</h2><button type="button" class="quietBtn" id="copySol">复制快道示例</button></div>
+<pre id="solPreview" class="cmd" tabindex="0">dotcrew submit --sol --prompt "汇总本轮改动并列出 3 条验收检查项"</pre>
+<p class="help">高级模型额度受限且无强制订阅墙时，用 <code>--sol</code> 直通免费 <code>GPT-6.2 Sol (Instant)</code>，再以 <code>dotcrew watch &lt;job_id&gt;</code> 0-Token 等待回执。</p>
+<p class="help">将 <code>DotCrew.app</code> 移入 <code>/Applications/</code> 后，运行 <code>/Applications/DotCrew.app/Contents/MacOS/DotCrew install-cli</code> 注册 <code>dotcrew</code> 命令，并按系统提示授予辅助功能权限。</p>
+<p id="solFeedback" class="feedbackLine" role="status"></p>
+</div>
+</div>
+<div class="doc-links" aria-label="DotCrew.app 下载与文档">
+<a href="https://github.com/Harzva/dot-autoloop/releases" target="_blank" rel="noopener">GitHub Releases 下载 ↗</a>
+<a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/README.md" target="_blank" rel="noopener">DotCrew.app 文档（README）↗</a>
+<a href="https://github.com/Harzva/dot-autoloop/blob/main/plugins/dotcrew-app/docs/LIVE-TEST-REPORT-v0.2.1.md" target="_blank" rel="noopener">v0.2.1 真机实测报告 ↗</a>
+</div>
+</section>
 </main>
-<footer>复制后发给 Dot 才会执行。此页不访问项目，也不创建定时任务。</footer>
+<footer>本页仅在浏览器本地生成指令与接入命令，不访问本地项目，也不自动创建任务。</footer>
 <script>
 'use strict';
 const get = id => document.getElementById(id);
@@ -143,12 +222,20 @@ const hints = {
   resume:'请在原对话中使用，默认事件触发汇报，不建定时轮询；保留原执行者和请求标识，无需在这里粘贴任何凭据。',
   pause:'在原对话中发送。暂停新步骤后，已启动的进程可能仍在运行。'
 };
-function editor(active){
-  get('editor').hidden=!active; get('board').hidden=active;
-  get('editTab').setAttribute('aria-pressed',String(active));
-  get('viewTab').setAttribute('aria-pressed',String(!active));
+const tabMap = {editor:'editTab', board:'viewTab', subagent:'subagentTab'};
+function switchTab(active){
+  for(const [secId, tabId] of Object.entries(tabMap)){
+    const on = secId === active;
+    get(secId).hidden = !on;
+    get(tabId).setAttribute('aria-pressed', String(on));
+  }
 }
-get('editTab').onclick=()=>editor(true); get('viewTab').onclick=()=>editor(false);
+get('editTab').onclick=()=>switchTab('editor');
+get('viewTab').onclick=()=>switchTab('board');
+get('subagentTab').onclick=()=>switchTab('subagent');
+get('toSubagent').onclick=()=>{switchTab('subagent');window.scrollTo(0,0)};
+if(location.hash==='#subagent')switchTab('subagent');
+else if(location.hash==='#board')switchTab('board');
 function feedback(text,error=false){
   get('feedback').textContent=text;get('feedback').className=error?'error':'';
 }
@@ -201,6 +288,59 @@ get('copy').onclick=async()=>{
   }
 };
 redraw();
+const mcpClients = {
+  agy: {
+    name: 'Antigravity (AGY)',
+    cmd: 'agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp',
+    hint: '自动启用 SEP-1865 MCP App 活面板（支持 aux_pane 侧栏与双模切换），也可运行 dotcrew connect agy --write 自动写入。'
+  },
+  codex: {
+    name: 'Codex CLI',
+    cmd: 'codex mcp add dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp',
+    hint: '以纯净 stdio JSON-RPC 接入并输出结构化 JSON，也可运行 dotcrew connect codex --write 自动写入。'
+  },
+  claude: {
+    name: 'Claude Code',
+    cmd: 'claude mcp add --transport stdio dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp',
+    hint: '以标准 stdio 传输接入 Claude Code，也可运行 dotcrew connect claude --write 自动写入。'
+  },
+  cursor: {
+    name: 'Cursor / JSON',
+    cmd: '{\n  "mcpServers": {\n    "dotcrew": {\n      "command": "/Applications/DotCrew.app/Contents/MacOS/DotCrew",\n      "args": ["mcp"]\n    }\n  }\n}',
+    hint: '适用于 Cursor、Windsurf 或通用 stdio MCP 宿主，也可运行 dotcrew connect cursor --write 自动生成配置。'
+  }
+};
+let clientKey='agy', mcpGen=0;
+function setStatus(id,text,error=false){
+  const el=get(id); el.textContent=text; el.className='feedbackLine'+(error?' error':'');
+}
+function redrawClient(){
+  mcpGen++; setStatus('mcpFeedback','');
+  const item=mcpClients[clientKey];
+  document.querySelectorAll('[data-client]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.client===clientKey)));
+  get('clientLabel').textContent='接入命令 · '+item.name;
+  get('mcpPreview').textContent=item.cmd;
+  get('mcpHint').textContent=item.hint;
+}
+document.querySelectorAll('[data-client]').forEach(b=>b.onclick=()=>{clientKey=b.dataset.client;redrawClient()});
+async function copyBlock(previewId,feedbackId,okMsg,guardFn){
+  const target=get(previewId);
+  try {
+    await navigator.clipboard.writeText(target.textContent);
+    if(!guardFn||guardFn())setStatus(feedbackId,okMsg);
+  } catch {
+    if(guardFn&&!guardFn())return;
+    const range=document.createRange(); range.selectNodeContents(target);
+    const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    setStatus(feedbackId,'浏览器未允许自动复制。已选中命令，请手动复制。',true);
+  }
+}
+get('copyMcp').onclick=()=>{
+  const cur=mcpGen;
+  copyBlock('mcpPreview','mcpFeedback','已复制 '+mcpClients[clientKey].name+' 接入命令。',()=>cur===mcpGen);
+};
+get('copySol').onclick=()=>copyBlock('solPreview','solFeedback','已复制 GPT-6.2 Sol Instant 快道命令。');
+redrawClient();
 </script>
 <script>
 const statuses={verified:'已核验',paused:'已暂停',submitted:'已提交',running:'执行中',dispatching:'派发中',uncertain:'需核对',blocked_uncertain_dispatch:'需核对',blocked:'受阻',dependency_blocked:'依赖受阻',failed:'失败'};

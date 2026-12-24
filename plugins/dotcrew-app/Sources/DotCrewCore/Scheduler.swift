@@ -1,3 +1,5 @@
+import AppKit
+import ApplicationServices
 import Darwin
 import Foundation
 
@@ -924,7 +926,19 @@ public final class DotCrewScheduler {
         requestedModel: job.requestedModel,
         allowFreeFallback: job.request.allowFreeFallback
       )
-      if let block = resolution.block {
+      // Defer pre-dispatch quota rejection to driver.sendPrompt's post-navigation check when:
+      //  (a) quota came from a DIFFERENT tab/mode (e.g. paywalled Dot screen while targeting ChatGPT), OR
+      //  (b) starting a brand-new ChatGPT free Sol chat while the currently visible thread is a locked
+      //      old thread with no model picker exposed (models.isEmpty && activeModel == nil).
+      let deferCrossModeCheck = (quota.sourceMode != nil && quota.sourceMode != job.request.mode)
+      let deferLockedThreadFreshSol =
+        job.request.mode == .chatgpt
+        && (job.request.conversation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        && QuotaDetector.isFreeTierInstantSlug(job.requestedModel)
+        && quota.upgradeRequired
+        && quota.models.isEmpty
+        && (quota.activeModel == nil || quota.activeModel?.isEmpty == true)
+      if let block = resolution.block, !deferCrossModeCheck, !deferLockedThreadFreshSol {
         _ = try? store.markError(
           id: job.id,
           errorCode: block.errorCode,
@@ -1329,6 +1343,10 @@ public final class DotCrewService {
   public let binaryName: String
 
   private let clock: () -> Double
+  private let probeCacheLock = NSLock()
+  private var cachedProbeSnapshot: DotProbeSnapshot?
+  private var cachedProbeAt: Double = 0
+  private let probeCacheTTLSec: Double = 3.0
 
   public init(
     store: QueueStore,
@@ -1380,7 +1398,8 @@ public final class DotCrewService {
 
   public func healthCheck(
     windowTitleHint: String? = nil,
-    pidHint: Int32? = nil
+    pidHint: Int32? = nil,
+    allowCachedProbe: Bool = false
   ) throws -> DotHealthResponse {
     let journalMode = try store.currentJournalMode()
     let active = try store.activeJobs()
@@ -1389,28 +1408,49 @@ public final class DotCrewService {
     let unconfirmedCount = try store.listJobs(limit: 500, state: .unconfirmed).count
     let paused = FileManager.default.fileExists(atPath: paths.pausedFlag.path)
     let daemonOnline = DotScheduler.isDaemonOnline(paths: paths)
+    let now = clock()
+
+    let reusedProbe: DotProbeSnapshot? = {
+      guard allowCachedProbe, windowTitleHint == nil, pidHint == nil else { return nil }
+      probeCacheLock.lock()
+      defer { probeCacheLock.unlock() }
+      if let cached = cachedProbeSnapshot, (now - cachedProbeAt) >= 0, (now - cachedProbeAt) <= probeCacheTTLSec {
+        return cached
+      }
+      return nil
+    }()
 
     let probe: DotProbeSnapshot
-    do {
-      probe = try driver.readOnlyProbe(windowTitleHint: windowTitleHint, pidHint: pidHint)
-    } catch {
-      let (code, message) = DotScheduler.extractError(error)
-      let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let cachedQuota = DotScheduler.readCachedQuota(from: paths.usageJSON) ?? .empty
-      let trusted = normalizedCode != "accessibility_required"
-      let running =
-        normalizedCode != "chatgpt_not_running"
-        && normalizedCode != "open_chatgpt"
-        && normalizedCode != "accessibility_required"
-      probe = DotProbeSnapshot(
-        appRunning: running,
-        accessibilityTrusted: trusted,
-        pid: pidHint,
-        blockerCode: code,
-        blockerReason: message,
-        quota: cachedQuota,
-        capturedAt: clock()
-      )
+    if let reusedProbe {
+      probe = reusedProbe
+    } else {
+      do {
+        probe = try driver.readOnlyProbe(windowTitleHint: windowTitleHint, pidHint: pidHint)
+      } catch {
+        let (code, message) = DotScheduler.extractError(error)
+        let normalizedCode = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cachedQuota = DotScheduler.readCachedQuota(from: paths.usageJSON) ?? .empty
+        let trusted = normalizedCode != "accessibility_required"
+        let running =
+          normalizedCode != "chatgpt_not_running"
+          && normalizedCode != "open_chatgpt"
+          && normalizedCode != "accessibility_required"
+        probe = DotProbeSnapshot(
+          appRunning: running,
+          accessibilityTrusted: trusted,
+          pid: pidHint,
+          blockerCode: code,
+          blockerReason: message,
+          quota: cachedQuota,
+          capturedAt: now
+        )
+      }
+      if windowTitleHint == nil && pidHint == nil {
+        probeCacheLock.lock()
+        cachedProbeSnapshot = probe
+        cachedProbeAt = now
+        probeCacheLock.unlock()
+      }
     }
 
     let quota: QuotaSnapshot
@@ -1537,7 +1577,14 @@ public final class DotCrewService {
         requestedModel: resolvedModel,
         allowFreeFallback: allowFreeFallback
       )
-      if let block = resolution.block {
+      let deferCrossModeCheck = (quota.sourceMode != nil && quota.sourceMode != mode)
+      let deferLockedThreadFreshSol =
+        mode == .chatgpt
+        && QuotaDetector.isFreeTierInstantSlug(resolvedModel)
+        && quota.upgradeRequired
+        && quota.models.isEmpty
+        && (quota.activeModel == nil || quota.activeModel?.isEmpty == true)
+      if let block = resolution.block, !deferCrossModeCheck, !deferLockedThreadFreshSol {
         let now = clock()
         let (enqueued, _) = try store.enqueueWithStatus(
           request: request,
@@ -1973,10 +2020,16 @@ public final class DotCrewService {
     windowTitleHint: String? = nil,
     pidHint: Int32? = nil,
     recentLimit: Int = 20,
-    autoDiscoverReport: Bool = true
+    autoDiscoverReport: Bool = true,
+    viewMode: DotCrewViewMode = .autoloop,
+    allowCachedProbe: Bool = false
   ) throws -> DotCrewDashboardPayload {
     let now = clock()
-    let healthResp = try healthCheck(windowTitleHint: windowTitleHint, pidHint: pidHint)
+    let healthResp = try healthCheck(
+      windowTitleHint: windowTitleHint,
+      pidHint: pidHint,
+      allowCachedProbe: allowCachedProbe
+    )
 
     let healthStatus: String
     if healthResp.paused {
@@ -2031,6 +2084,7 @@ public final class DotCrewService {
 
     return DotCrewDashboardPayload(
       version: DotCrewInfo.version,
+      viewMode: viewMode,
       health: summary,
       usage: healthResp.quota,
       cadence: cadence,
@@ -2052,6 +2106,8 @@ public final class DotCrewService {
     let windowHint = Self.stringParam(params, "window_title_hint")
     let pidHint = Self.int32Param(params, "pid_hint")
     let sourceParam = try Self.parseSourceParam(params["source"])
+    let viewModeParam = try Self.parseViewModeParam(params["view_mode"])
+    let effectiveViewMode = viewModeParam ?? .autoloop
     let selectedParam =
       Self.stringParam(params, "project_id") ?? Self.stringParam(params, "selected_project")
 
@@ -2063,11 +2119,39 @@ public final class DotCrewService {
         source: sourceParam ?? .combined,
         selectedProject: selectedParam,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: effectiveViewMode
       )
       return [
         "ok": true,
         "action": "refresh",
+        "view_mode": effectiveViewMode.rawValue,
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "switch_view_mode":
+      guard let rawViewMode = params["view_mode"], !(rawViewMode is NSNull),
+        let resolvedViewMode = try Self.parseViewModeParam(rawViewMode)
+      else {
+        throw DotProblem(
+          "invalid_view_mode",
+          message: "switch_view_mode requires view_mode in ['autoloop', 'subagent']."
+        )
+      }
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint,
+        viewMode: resolvedViewMode,
+        allowCachedProbe: true
+      )
+      return [
+        "ok": true,
+        "action": "switch_view_mode",
+        "view_mode": resolvedViewMode.rawValue,
         "dashboard": try DotJSON.encodeObject(payload),
       ]
 
@@ -2086,12 +2170,15 @@ public final class DotCrewService {
         source: resolvedSource,
         selectedProject: selectedParam,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: effectiveViewMode,
+        allowCachedProbe: true
       )
       return [
         "ok": true,
         "action": "switch_source",
         "source": resolvedSource.rawValue,
+        "view_mode": effectiveViewMode.rawValue,
         "dashboard": try DotJSON.encodeObject(payload),
       ]
 
@@ -2108,12 +2195,15 @@ public final class DotCrewService {
         source: sourceParam ?? .combined,
         selectedProject: projectID,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: effectiveViewMode,
+        allowCachedProbe: true
       )
       return [
         "ok": true,
         "action": "select_project",
         "selected_project": projectID,
+        "view_mode": effectiveViewMode.rawValue,
         "dashboard": try DotJSON.encodeObject(payload),
       ]
 
@@ -2129,11 +2219,13 @@ public final class DotCrewService {
         source: sourceParam ?? .combined,
         selectedProject: selectedParam,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: effectiveViewMode
       )
       return [
         "ok": true,
         "action": "recover_job",
+        "view_mode": effectiveViewMode.rawValue,
         "job": try DotJSON.encodeObject(jobResp),
         "dashboard": try DotJSON.encodeObject(payload),
       ]
@@ -2156,21 +2248,123 @@ public final class DotCrewService {
         source: sourceParam ?? .combined,
         selectedProject: selectedParam,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: effectiveViewMode
       )
       return [
         "ok": true,
         "action": "cancel_job",
+        "view_mode": effectiveViewMode.rawValue,
         "job": try DotJSON.encodeObject(jobResp),
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "clear_history":
+      guard Self.boolParam(params, "confirm") == true else {
+        throw DotProblem(
+          "confirm_required",
+          message: "Explicit confirm=true is required before clearing history via dotcrew_ui_action."
+        )
+      }
+      let includeUnconfirmed = Self.boolParam(params, "include_unconfirmed") ?? false
+      let deletedCount = try store.clearHistory(includeUnconfirmed: includeUnconfirmed)
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint,
+        viewMode: effectiveViewMode,
+        allowCachedProbe: true
+      )
+      return [
+        "ok": true,
+        "action": "clear_history",
+        "deleted_count": deletedCount,
+        "include_unconfirmed": includeUnconfirmed,
+        "view_mode": effectiveViewMode.rawValue,
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "wake_chatgpt":
+      let woke =
+        (try? driver.wakeOrUnminimizeTarget(windowTitleHint: windowHint, pidHint: pidHint)) ?? false
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint,
+        viewMode: effectiveViewMode
+      )
+      return [
+        "ok": true,
+        "action": "wake_chatgpt",
+        "woke": woke,
+        "view_mode": effectiveViewMode.rawValue,
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "request_accessibility":
+      let openSettings = Self.boolParam(params, "open_settings") ?? true
+      let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+      let trusted = AXIsProcessTrustedWithOptions(options)
+      if openSettings && !trusted,
+        let settingsURL = URL(
+          string:
+            "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+        )
+      {
+        if Thread.isMainThread {
+          _ = NSWorkspace.shared.open(settingsURL)
+        } else {
+          DispatchQueue.main.async {
+            _ = NSWorkspace.shared.open(settingsURL)
+          }
+        }
+      }
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint,
+        viewMode: effectiveViewMode
+      )
+      return [
+        "ok": true,
+        "action": "request_accessibility",
+        "accessibility_trusted": trusted,
+        "view_mode": effectiveViewMode.rawValue,
         "dashboard": try DotJSON.encodeObject(payload),
       ]
 
     default:
       throw DotProblem(
         "unsupported_ui_action",
-        message: "Unsupported dotcrew_ui_action '\(action)'. Use refresh, switch_source, select_project, recover_job, or cancel_job."
+        message:
+          "Unsupported dotcrew_ui_action '\(action)'. Use refresh, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history, wake_chatgpt, or request_accessibility."
       )
     }
+  }
+
+  private static func parseViewModeParam(_ raw: Any?) throws -> DotCrewViewMode? {
+    guard let raw, !(raw is NSNull) else { return nil }
+    guard let str = raw as? String else {
+      throw DotProblem("invalid_view_mode", message: "view_mode must be a string.")
+    }
+    let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty { return nil }
+    guard let mode = DotCrewViewMode(rawValue: lower) else {
+      throw DotProblem(
+        "invalid_view_mode",
+        message: "Unknown view_mode '\(str)'. Use 'autoloop' or 'subagent'."
+      )
+    }
+    return mode
   }
 
   private static func parseSourceParam(_ raw: Any?) throws -> CadenceSourceMode? {
@@ -2226,6 +2420,14 @@ public final class DotCrewService {
     pidHint: Int32? = nil
   ) throws -> DotProbeSnapshot {
     try driver.readOnlyProbe(windowTitleHint: windowTitleHint, pidHint: pidHint)
+  }
+
+  @discardableResult
+  public func wakeChatGPT(
+    windowTitleHint: String? = nil,
+    pidHint: Int32? = nil
+  ) throws -> Bool {
+    try driver.wakeOrUnminimizeTarget(windowTitleHint: windowTitleHint, pidHint: pidHint)
   }
 
   @discardableResult

@@ -354,6 +354,7 @@ public enum QuotaDetector {
     texts: [String],
     menuItems: [ModelMenuItemInput] = [],
     activeModelHint: String? = nil,
+    sourceMode: DotMode? = nil,
     capturedAt: Double = Date().timeIntervalSince1970,
     referenceDate: Date = Date(),
     timeZone: TimeZone = .current
@@ -392,7 +393,8 @@ public enum QuotaDetector {
       upgradeRequired: banner.upgradeRequired,
       activeModel: resolvedActive,
       models: models,
-      capturedAt: capturedAt
+      capturedAt: capturedAt,
+      sourceMode: sourceMode
     )
   }
 

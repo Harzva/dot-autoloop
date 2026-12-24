@@ -318,6 +318,7 @@ public final class DotCrewMCPServer {
       let reportPath = try optString(args, "report_path")
       let days = try optInt(args, "days") ?? 30
       let source = try parseCadenceSource(args["source"]) ?? .combined
+      let viewMode = try parseViewMode(args["view_mode"]) ?? .autoloop
       let selectedProject =
         try optString(args, "selected_project") ?? optString(args, "project_id")
       let windowHint = try optString(args, "window_title_hint")
@@ -328,7 +329,8 @@ public final class DotCrewMCPServer {
         source: source,
         selectedProject: selectedProject,
         windowTitleHint: windowHint,
-        pidHint: pidHint
+        pidHint: pidHint,
+        viewMode: viewMode
       )
       return try DotJSON.encodeObject(payload)
 
@@ -463,6 +465,7 @@ public final class DotCrewMCPServer {
 
     case "dotcrew_ui_action":
       let action = try reqString(args, "action")
+      _ = try parseViewMode(args["view_mode"])
       return try service.handleUIAction(action: action, params: args)
 
     default:
@@ -474,6 +477,22 @@ public final class DotCrewMCPServer {
 
   private func isJSONBool(_ val: Any) -> Bool {
     CFGetTypeID(val as CFTypeRef) == CFBooleanGetTypeID()
+  }
+
+  private func parseViewMode(_ raw: Any?) throws -> DotCrewViewMode? {
+    guard let raw, !(raw is NSNull) else { return nil }
+    guard let str = raw as? String else {
+      throw DotProblem("invalid_view_mode", message: "Invalid string parameter: view_mode")
+    }
+    let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty { return nil }
+    guard let parsed = DotCrewViewMode(rawValue: lower) else {
+      throw DotProblem(
+        "invalid_view_mode",
+        message: "Invalid view_mode '\(str)'. Use 'autoloop' or 'subagent'."
+      )
+    }
+    return parsed
   }
 
   private func parseCadenceSource(_ raw: Any?) throws -> CadenceSourceMode? {
@@ -643,6 +662,12 @@ public final class DotCrewMCPServer {
             "enum": ["combined", "live", "report_json"],
             "default": "combined",
             "description": "Cadence data source selector.",
+          ],
+          "view_mode": [
+            "type": "string",
+            "enum": ["autoloop", "subagent"],
+            "default": "autoloop",
+            "description": "Foreground observatory view mode ('autoloop' or 'subagent').",
           ],
           "selected_project": [
             "type": "string",
@@ -1012,7 +1037,7 @@ public final class DotCrewMCPServer {
     [
       "name": "dotcrew_ui_action",
       "description":
-        "App-only SEP-1865 UI control bridge for the DotCrew Cadence Observatory panel (refresh, switch_source, select_project, recover_job, and cancel_job with explicit confirm=true).",
+        "App-only SEP-1865 UI control bridge for the DotCrew Cadence Observatory panel (refresh, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history with explicit confirm=true, wake_chatgpt, and request_accessibility).",
       "annotations": annotations(
         title: "DotCrew UI Action",
         readOnly: false,
@@ -1028,12 +1053,22 @@ public final class DotCrewMCPServer {
             "type": "string",
             "enum": [
               "refresh",
+              "switch_view_mode",
               "switch_source",
               "select_project",
               "recover_job",
               "cancel_job",
+              "clear_history",
+              "wake_chatgpt",
+              "request_accessibility",
             ],
             "description": "UI bridge action to execute.",
+          ],
+          "view_mode": [
+            "type": "string",
+            "enum": ["autoloop", "subagent"],
+            "default": "autoloop",
+            "description": "Foreground observatory view mode ('autoloop' or 'subagent').",
           ],
           "source": [
             "type": "string",
@@ -1069,12 +1104,22 @@ public final class DotCrewMCPServer {
           ],
           "confirm": [
             "type": "boolean",
-            "description": "MUST be explicitly true for cancel_job.",
+            "description": "MUST be explicitly true for cancel_job or clear_history.",
+          ],
+          "include_unconfirmed": [
+            "type": "boolean",
+            "default": false,
+            "description": "Optional flag for clear_history to also remove unconfirmed jobs.",
           ],
           "force": [
             "type": "boolean",
             "default": false,
             "description": "Optional force flag for cancel_job.",
+          ],
+          "open_settings": [
+            "type": "boolean",
+            "default": true,
+            "description": "Optional flag for request_accessibility to open System Settings Privacy & Security -> Accessibility when not yet trusted.",
           ],
           "window_title_hint": [
             "type": "string",

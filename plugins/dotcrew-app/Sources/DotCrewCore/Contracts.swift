@@ -3,7 +3,7 @@ import Foundation
 // MARK: - Build & Target Constants
 
 public enum DotCrewInfo {
-  public static let version = "0.2.1"
+  public static let version = "0.2.3"
   public static let bundleID = "io.github.harzva.dotcrew"
   public static let appName = "DotCrew"
   public static let cliName = "dotcrew"
@@ -12,6 +12,8 @@ public enum DotCrewInfo {
   public static let queueChangedNotification = "io.github.harzva.dotcrew.queue-changed"
   public static let activateUINotification = "io.github.harzva.dotcrew.activate-ui"
   public static let openSettingsNotification = "io.github.harzva.dotcrew.open-settings"
+  public static let launchAgentLabel = "io.github.harzva.dotcrew.web"
+  public static let defaultWebPort: UInt16 = 3858
 }
 
 public typealias DotWorkerInfo = DotCrewInfo
@@ -399,6 +401,7 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
   public let activeModel: String?
   public let models: [ModelEntry]
   public let capturedAt: Double
+  public let sourceMode: DotMode?
 
   public init(
     exhausted: Bool = false,
@@ -408,7 +411,8 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
     upgradeRequired: Bool = false,
     activeModel: String? = nil,
     models: [ModelEntry] = [],
-    capturedAt: Double = Date().timeIntervalSince1970
+    capturedAt: Double = Date().timeIntervalSince1970,
+    sourceMode: DotMode? = nil
   ) {
     self.exhausted = exhausted
     self.bannerText = bannerText
@@ -418,6 +422,7 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
     self.activeModel = activeModel
     self.models = models
     self.capturedAt = capturedAt
+    self.sourceMode = sourceMode
   }
 
   public static var empty: QuotaSnapshot {
@@ -491,6 +496,7 @@ public struct QuotaSnapshot: Codable, Equatable, Sendable {
     case activeModel = "active_model"
     case models
     case capturedAt = "captured_at"
+    case sourceMode = "source_mode"
   }
 }
 
@@ -1430,8 +1436,14 @@ public struct DotCrewHealthSummary: Codable, Equatable, Sendable {
   }
 }
 
+public enum DotCrewViewMode: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+  case autoloop
+  case subagent
+}
+
 public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
   public let version: String
+  public let viewMode: DotCrewViewMode
   public let health: DotCrewHealthSummary
   public let usage: QuotaSnapshot
   public let cadence: CadenceAuditReport
@@ -1441,6 +1453,7 @@ public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
 
   public init(
     version: String = DotCrewInfo.version,
+    viewMode: DotCrewViewMode = .autoloop,
     health: DotCrewHealthSummary,
     usage: QuotaSnapshot,
     cadence: CadenceAuditReport,
@@ -1449,6 +1462,7 @@ public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
     generatedAt: Double = Date().timeIntervalSince1970
   ) {
     self.version = version
+    self.viewMode = viewMode
     self.health = health
     self.usage = usage
     self.cadence = cadence
@@ -1457,8 +1471,24 @@ public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
     self.generatedAt = generatedAt
   }
 
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.version = try container.decode(String.self, forKey: .version)
+    self.viewMode =
+      try container.decodeIfPresent(DotCrewViewMode.self, forKey: .viewMode) ?? .autoloop
+    self.health = try container.decode(DotCrewHealthSummary.self, forKey: .health)
+    self.usage = try container.decode(QuotaSnapshot.self, forKey: .usage)
+    self.cadence = try container.decode(CadenceAuditReport.self, forKey: .cadence)
+    self.recentJobs = try container.decodeIfPresent([JobRecord].self, forKey: .recentJobs) ?? []
+    self.selectedProject =
+      try container.decodeIfPresent(String.self, forKey: .selectedProject)
+      ?? self.cadence.defaultClockProjectID
+    self.generatedAt = try container.decode(Double.self, forKey: .generatedAt)
+  }
+
   private enum CodingKeys: String, CodingKey {
     case version
+    case viewMode = "view_mode"
     case health
     case usage
     case cadence
@@ -1720,9 +1750,21 @@ public protocol DotAXDriving {
     windowTitleHint: String?,
     pidHint: Int32?
   ) throws -> DotReplySnapshot
+
+  /// Silently wakes, launches, or unminimizes ChatGPT.app while restoring prior user focus.
+  /// Returns `true` if ChatGPT.app became reachable/woken, `false` otherwise.
+  func wakeOrUnminimizeTarget(windowTitleHint: String?, pidHint: Int32?) throws -> Bool
 }
 
 public extension DotAXDriving {
+  func wakeOrUnminimizeTarget(windowTitleHint: String?, pidHint: Int32?) throws -> Bool {
+    false
+  }
+
+  func wakeOrUnminimizeTarget() throws -> Bool {
+    try wakeOrUnminimizeTarget(windowTitleHint: nil, pidHint: nil)
+  }
+
   func readOnlyProbe() throws -> DotProbeSnapshot {
     try readOnlyProbe(windowTitleHint: nil, pidHint: nil)
   }
