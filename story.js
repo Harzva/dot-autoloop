@@ -21,6 +21,7 @@ const shots = {
   parallel:["dot-parallel-astra.jpg","双 GPT-6.2-Astra 并行独占写入","12 月 24 日 · PaperFigure + Spider"],
   astra62:["dot-astra-62.png","GPT-6.2-Astra 调通并完成 10/10 复核","12 月 24 日 · PaperFigure"],
   modelCheck:["dot-model-check.jpg","GPT-6.3-Astra 被拒时保住 2/3 断点","12 月 24 日 · PaperFigure"],
+  eventDriven:["dot-event-driven.jpg","停掉 15 分钟定时轮询，改用事件触发汇报","12 月 24 日 · 11:36 Otis 端"],
   runs:["runs.png","两轮续跑的结果","09:23 与 11:23 · 日期未显示"]
 };
 const pic = key=>"docs/screens/"+shots[key][0];
@@ -143,7 +144,7 @@ $("#copy").onclick=async()=>{
     $("#status").textContent="已选中摘要，请手动复制。";
   }
 };
-const gallery=["summary","day18","paper","report","harzva24","otis","parallel","astra62"];
+const gallery=["summary","day18","paper","report","harzva24","otis","parallel","eventDriven"];
 $("#gallery").innerHTML=gallery.map(k=>`<button data-shot="${k}"><img src="${pic(k)}" alt=""><span>${shots[k][1]}</span><small>${shots[k][2]}</small></button>`).join("");
 const dialog=$("dialog");
 let current;

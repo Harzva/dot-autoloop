@@ -108,7 +108,7 @@ function preview(){
   if(resume)lines.push("在原任务里找最后一次检查点和在途操作。缺少检查点就先问我，不要从头重做。");
   lines.push((timed?"每轮按此范围处理。":resume?"沿用原范围，只做剩余部分。":"先做一轮。")+(s.task||"请明确第一轮目标。"));
   if(timed||resume)lines.push(s.resume||"请明确续跑位置。");
-  lines.push((s.check||"请明确验收标准。")+"每完成一批，简报新增结果和下一步。");
+  lines.push((s.check||"请明确验收标准。")+(timed?"每完成一批，简报新增结果和下一步。":"默认开启事件触发汇报：有阶段推进、完成、验收失败或关键阻塞时立即汇报，不等固定时间，不要创建固定分钟定时轮询。"));
   lines.push(timed?"每轮保留简短检查点。到期、达到轮次上限或我叫停时暂停安排并核实。":"达到本轮上限、完成或我叫停时，给出检查点并停止。不要创建定时任务。");
   $("#preview").textContent=lines.join("\n\n");
 }

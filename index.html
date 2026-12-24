@@ -101,7 +101,7 @@ nav a:hover{background:var(--hover)}
 <textarea id="goal" rows="3" placeholder="例如，修复导出空行的问题，用现有样例验证结果。"></textarea></div>
 <div id="scheduleField" hidden><label for="schedule">时间、时区与截止条件</label>
 <textarea id="schedule" rows="2" placeholder="例如，北京时间明天 9 点起每小时一次，18 点或全部通过时结束。"></textarea></div>
-<div id="paceField"><label for="pace">反馈节奏</label><select id="pace"><option value="fast">高频更新</option><option value="normal">常规更新</option><option value="milestone">只报里程碑</option></select></div>
+<div id="paceField"><label for="pace">反馈节奏</label><select id="pace"><option value="event" selected>事件触发（默认）</option><option value="fast">高频更新</option><option value="normal">常规更新</option><option value="milestone">只报里程碑</option></select></div>
 <p class="help" id="hint"></p>
 </div>
 <aside aria-label="预览">
@@ -130,6 +130,7 @@ nav a:hover{background:var(--hover)}
 const get = id => document.getElementById(id);
 const example = {"host":"chat","mode":"plan_only","dispatched":false,"max_parallel_tasks":2,"ready_batch":["docs"],"reserved":["build"],"waiting":[{"id":"check","reason":"dependencies","owners":["build"]},{"id":"retry","reason":"resource_conflict","owners":["build"]}],"provider_load":{},"tasks":[{"id":"scope","title":"确认项目范围","state":"verified"},{"id":"build","title":"生成预览","state":"uncertain"},{"id":"check","title":"核对预览结果","state":"pending"},{"id":"retry","title":"重新构建同一目录","state":"pending"},{"id":"docs","title":"检查独立说明目录","state":"pending"}]};
 const pace = {
+  event:'默认开启任务回传事件触发汇报（停用固定分钟定时轮询）：有阶段推进、完成、验收失败或关键阻塞时立即汇报，不等固定时间；若其他账号独立运行的本机任务尚未接入事件通知，请如实说明边界。',
   fast:'开工、读通目录、阶段完成和遇到阻塞时马上简报。有新进展且界面允许时，争取每 30–60 秒更新一句。',
   normal:'开工、阶段完成和遇到阻塞时简报。有持续进展且界面允许时，约 1–2 分钟更新一次。',
   milestone:'只在关键里程碑、需要我决定或任务结束时汇报。'
@@ -138,8 +139,8 @@ let mode='probe', generation=0;
 const hints = {
   schedule:'发送前确认时间和结束条件。创建后在 Dot 的活动页核对下次运行时间。',
   probe:'试读不会改文件。要验证是否读到了本机，可以用仓库里的 probe.py。',
-  run:'根据实际结果进入下一步。遇到权限、发布或不可逆操作时仍需确认。',
-  resume:'请在原对话中使用，保留原执行者和请求标识。无需在这里粘贴任何凭据。',
+  run:'默认事件触发汇报，不建定时轮询。根据实际结果进入下一步；遇到权限、发布或不可逆操作时仍需确认。',
+  resume:'请在原对话中使用，默认事件触发汇报，不建定时轮询；保留原执行者和请求标识，无需在这里粘贴任何凭据。',
   pause:'在原对话中发送。暂停新步骤后，已启动的进程可能仍在运行。'
 };
 function editor(active){
