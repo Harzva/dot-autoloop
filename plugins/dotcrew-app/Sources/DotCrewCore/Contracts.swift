@@ -2,37 +2,102 @@ import Foundation
 
 // MARK: - Build & Target Constants
 
-public enum DotWorkerInfo {
-  public static let version = "0.1.0"
+public enum DotCrewInfo {
+  public static let version = "0.2.0"
+  public static let bundleID = "io.github.harzva.dotcrew"
+  public static let appName = "DotCrew"
+  public static let cliName = "dotcrew"
   public static let targetBundleID = "com.openai.codex"
   public static let targetAppPath = "/Applications/ChatGPT.app"
-  public static let queueChangedNotification = "io.github.dot-wrapper.queue-changed"
+  public static let queueChangedNotification = "io.github.harzva.dotcrew.queue-changed"
 }
 
-// MARK: - Data Paths
+public typealias DotWorkerInfo = DotCrewInfo
 
-public struct DotWorkerPaths: Equatable, Sendable {
+// MARK: - Data Paths & Legacy Migration
+
+public struct DotCrewPaths: Equatable, Sendable {
   public let dataDir: URL
 
   public init(dataDir: URL) {
     self.dataDir = dataDir
   }
 
-  public static func defaultDataDir(
-    environment: [String: String] = ProcessInfo.processInfo.environment
+  public static func legacyDataDir(
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
   ) -> URL {
-    if let custom = environment["DOT_WORKER_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+    homeDirectory.appendingPathComponent("Library/Application Support/Dot Worker", isDirectory: true)
+  }
+
+  public static func defaultDataDir(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+  ) -> URL {
+    if let custom = environment["DOTCREW_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
       !custom.isEmpty
     {
       let expanded = (custom as NSString).expandingTildeInPath
       return URL(fileURLWithPath: expanded, isDirectory: true)
     }
-    return FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/Dot Worker", isDirectory: true)
+    if let legacyEnv = environment["DOT_WORKER_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !legacyEnv.isEmpty
+    {
+      let expanded = (legacyEnv as NSString).expandingTildeInPath
+      return URL(fileURLWithPath: expanded, isDirectory: true)
+    }
+    return homeDirectory.appendingPathComponent("Library/Application Support/DotCrew", isDirectory: true)
   }
 
-  public static var current: DotWorkerPaths {
-    DotWorkerPaths(dataDir: defaultDataDir())
+  public static var current: DotCrewPaths {
+    DotCrewPaths(dataDir: defaultDataDir())
+  }
+
+  /// One-time automatic migration from `~/Library/Application Support/Dot Worker/`
+  /// into `~/Library/Application Support/DotCrew/` when the new directory does not yet exist.
+  /// Skipped whenever `DOTCREW_DATA_DIR` or `DOT_WORKER_DATA_DIR` is explicitly set.
+  @discardableResult
+  public static func migrateLegacyStorageIfNeeded(
+    environment: [String: String] = ProcessInfo.processInfo.environment,
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    fileManager: FileManager = .default
+  ) -> Bool {
+    let hasCustomDir =
+      !(environment["DOTCREW_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+      || !(environment["DOT_WORKER_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+    if hasCustomDir {
+      return false
+    }
+    let legacyDir = legacyDataDir(homeDirectory: homeDirectory)
+    let targetDir = defaultDataDir(environment: [:], homeDirectory: homeDirectory)
+    return migrateLegacyStorageIfNeeded(
+      legacyDir: legacyDir,
+      targetDir: targetDir,
+      fileManager: fileManager
+    )
+  }
+
+  @discardableResult
+  public static func migrateLegacyStorageIfNeeded(
+    legacyDir: URL,
+    targetDir: URL,
+    fileManager: FileManager = .default
+  ) -> Bool {
+    guard !fileManager.fileExists(atPath: targetDir.path),
+      fileManager.fileExists(atPath: legacyDir.path)
+    else {
+      return false
+    }
+    do {
+      try fileManager.createDirectory(
+        at: targetDir.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      try fileManager.moveItem(at: legacyDir, to: targetDir)
+      try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: targetDir.path)
+      return true
+    } catch {
+      return false
+    }
   }
 
   public var queueSQLite: URL { dataDir.appendingPathComponent("queue.sqlite") }
@@ -55,7 +120,7 @@ public struct DotWorkerPaths: Equatable, Sendable {
     )
   }
 
-  // Static convenience accessors resolving DOT_WORKER_DATA_DIR dynamically.
+  // Static convenience accessors resolving DOTCREW_DATA_DIR / DOT_WORKER_DATA_DIR dynamically.
   public static var dataDir: URL { defaultDataDir() }
   public static var queueSQLite: URL { current.queueSQLite }
   public static var settingsJSON: URL { current.settingsJSON }
@@ -65,6 +130,8 @@ public struct DotWorkerPaths: Equatable, Sendable {
   public static var pausedFlag: URL { current.pausedFlag }
   public static var workerLog: URL { current.workerLog }
 }
+
+public typealias DotWorkerPaths = DotCrewPaths
 
 // MARK: - Error Type
 
@@ -543,7 +610,7 @@ public struct JobRecord: Codable, Equatable, Sendable {
 
 // MARK: - Settings, Ready & Prune Reports
 
-public struct DotWorkerSettings: Codable, Equatable, Sendable {
+public struct DotCrewSettings: Codable, Equatable, Sendable {
   public var defaultMode: DotMode
   public var defaultModel: String?
   public var defaultTimeoutSec: Int
@@ -551,6 +618,8 @@ public struct DotWorkerSettings: Codable, Equatable, Sendable {
   public var queueExpireSec: Int
   public var retentionDays: Int
   public var retentionMaxJobs: Int
+  public var reportPath: String?
+  public var planPaths: [String]
 
   public init(
     defaultMode: DotMode = .dot,
@@ -559,7 +628,9 @@ public struct DotWorkerSettings: Codable, Equatable, Sendable {
     maxRunning: Int = 1,
     queueExpireSec: Int = 3600,
     retentionDays: Int = 30,
-    retentionMaxJobs: Int = 1000
+    retentionMaxJobs: Int = 1000,
+    reportPath: String? = nil,
+    planPaths: [String] = []
   ) {
     self.defaultMode = defaultMode
     self.defaultModel = defaultModel
@@ -568,20 +639,35 @@ public struct DotWorkerSettings: Codable, Equatable, Sendable {
     self.queueExpireSec = queueExpireSec
     self.retentionDays = retentionDays
     self.retentionMaxJobs = retentionMaxJobs
+    self.reportPath = reportPath
+    self.planPaths = planPaths
   }
 
-  public static let `default` = DotWorkerSettings()
+  public static let `default` = DotCrewSettings()
 
-  public static func load(from url: URL = DotWorkerPaths.settingsJSON) -> DotWorkerSettings {
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.defaultMode = try container.decodeIfPresent(DotMode.self, forKey: .defaultMode) ?? .dot
+    self.defaultModel = try container.decodeIfPresent(String.self, forKey: .defaultModel)
+    self.defaultTimeoutSec = try container.decodeIfPresent(Int.self, forKey: .defaultTimeoutSec) ?? 600
+    self.maxRunning = try container.decodeIfPresent(Int.self, forKey: .maxRunning) ?? 1
+    self.queueExpireSec = try container.decodeIfPresent(Int.self, forKey: .queueExpireSec) ?? 3600
+    self.retentionDays = try container.decodeIfPresent(Int.self, forKey: .retentionDays) ?? 30
+    self.retentionMaxJobs = try container.decodeIfPresent(Int.self, forKey: .retentionMaxJobs) ?? 1000
+    self.reportPath = try container.decodeIfPresent(String.self, forKey: .reportPath)
+    self.planPaths = try container.decodeIfPresent([String].self, forKey: .planPaths) ?? []
+  }
+
+  public static func load(from url: URL = DotCrewPaths.settingsJSON) -> DotCrewSettings {
     guard let data = try? Data(contentsOf: url),
-      let decoded = try? JSONDecoder().decode(DotWorkerSettings.self, from: data)
+      let decoded = try? JSONDecoder().decode(DotCrewSettings.self, from: data)
     else {
       return .default
     }
     return decoded
   }
 
-  public func save(to url: URL = DotWorkerPaths.settingsJSON) throws {
+  public func save(to url: URL = DotCrewPaths.settingsJSON) throws {
     let fm = FileManager.default
     try fm.createDirectory(
       at: url.deletingLastPathComponent(),
@@ -604,8 +690,12 @@ public struct DotWorkerSettings: Codable, Equatable, Sendable {
     case queueExpireSec = "queue_expire_sec"
     case retentionDays = "retention_days"
     case retentionMaxJobs = "retention_max_jobs"
+    case reportPath = "report_path"
+    case planPaths = "plan_paths"
   }
 }
+
+public typealias DotWorkerSettings = DotCrewSettings
 
 public struct WorkerReadySnapshot: Codable, Equatable, Sendable {
   public let state: String
@@ -623,7 +713,7 @@ public struct WorkerReadySnapshot: Codable, Equatable, Sendable {
   public init(
     state: String,
     pid: Int32 = ProcessInfo.processInfo.processIdentifier,
-    version: String = DotWorkerInfo.version,
+    version: String = DotCrewInfo.version,
     running: Int = 0,
     queued: Int = 0,
     mode: DotMode? = nil,
@@ -697,12 +787,558 @@ public struct QueuePruneReport: Codable, Equatable, Sendable {
 
 // MARK: - Watch Command Builder
 
-public func buildWatchCommand(jobIDs: [String], binary: String = "DotWorker") -> String {
+public func buildWatchCommand(jobIDs: [String], binary: String = DotCrewInfo.cliName) -> String {
   let clean = jobIDs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
   if clean.isEmpty {
     return "\(binary) watch --all-active --json"
   }
   return "\(binary) watch \(clean.joined(separator: " ")) --json"
+}
+
+// MARK: - AutoLoop Cadence Audit Contracts
+
+public enum CadenceSourceMode: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+  case combined = "combined"
+  case live = "live"
+  case reportJSON = "report_json"
+  case empty = "empty"
+}
+
+public enum CadenceCategory: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+  case longCycle = "long_cycle"
+  case scanAudio = "scan_audio"
+  case neutral = "neutral"
+}
+
+public struct CadenceAxisTick: Codable, Equatable, Hashable, Sendable {
+  public let label: String
+  public let fraction: Double
+
+  public init(label: String, fraction: Double) {
+    self.label = label
+    self.fraction = fraction
+  }
+}
+
+public struct CadenceTimelineItem: Codable, Equatable, Sendable {
+  public let id: String
+  public let name: String
+  public let category: CadenceCategory
+  public let startFraction: Double
+  public let endFraction: Double
+  public let handoffFromFraction: Double?
+  public let handoffToFraction: Double?
+  public let handoffCategory: CadenceCategory?
+  public let summaryLabel: String
+  public let source: CadenceSourceMode
+  public let roundsCount: Int?
+  public let spanMinutes: Double?
+  public let active: Bool
+  public let detailNote: String?
+
+  public init(
+    id: String,
+    name: String,
+    category: CadenceCategory,
+    startFraction: Double,
+    endFraction: Double,
+    handoffFromFraction: Double? = nil,
+    handoffToFraction: Double? = nil,
+    handoffCategory: CadenceCategory? = nil,
+    summaryLabel: String,
+    source: CadenceSourceMode = .reportJSON,
+    roundsCount: Int? = nil,
+    spanMinutes: Double? = nil,
+    active: Bool = false,
+    detailNote: String? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.category = category
+    self.startFraction = startFraction
+    self.endFraction = endFraction
+    self.handoffFromFraction = handoffFromFraction
+    self.handoffToFraction = handoffToFraction
+    self.handoffCategory = handoffCategory
+    self.summaryLabel = summaryLabel
+    self.source = source
+    self.roundsCount = roundsCount
+    self.spanMinutes = spanMinutes
+    self.active = active
+    self.detailNote = detailNote
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case name
+    case category
+    case startFraction = "start_fraction"
+    case endFraction = "end_fraction"
+    case handoffFromFraction = "handoff_from_fraction"
+    case handoffToFraction = "handoff_to_fraction"
+    case handoffCategory = "handoff_category"
+    case summaryLabel = "summary_label"
+    case source
+    case roundsCount = "rounds_count"
+    case spanMinutes = "span_minutes"
+    case active
+    case detailNote = "detail_note"
+  }
+}
+
+public struct CadenceClockDot: Codable, Equatable, Sendable {
+  public let hourFraction: Double
+  public let isNight: Bool
+  public let timestampISO: String
+  public let label: String?
+  public let state: String?
+
+  public init(
+    hourFraction: Double,
+    isNight: Bool,
+    timestampISO: String,
+    label: String? = nil,
+    state: String? = nil
+  ) {
+    self.hourFraction = hourFraction
+    self.isNight = isNight
+    self.timestampISO = timestampISO
+    self.label = label
+    self.state = state
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case hourFraction = "hour_fraction"
+    case isNight = "is_night"
+    case timestampISO = "timestamp_iso"
+    case label
+    case state
+  }
+}
+
+public struct CadenceClockGap: Codable, Equatable, Sendable {
+  public let fromHourFraction: Double
+  public let toHourFraction: Double
+  public let gapMinutes: Double
+  public let label: String
+
+  public init(
+    fromHourFraction: Double,
+    toHourFraction: Double,
+    gapMinutes: Double,
+    label: String
+  ) {
+    self.fromHourFraction = fromHourFraction
+    self.toHourFraction = toHourFraction
+    self.gapMinutes = gapMinutes
+    self.label = label
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case fromHourFraction = "from_hour_fraction"
+    case toHourFraction = "to_hour_fraction"
+    case gapMinutes = "gap_minutes"
+    case label
+  }
+}
+
+public struct CadenceClockDay: Codable, Equatable, Sendable {
+  public let dateKey: String
+  public let label: String
+  public let dots: [CadenceClockDot]
+  public let gaps: [CadenceClockGap]
+  public let roundCount: Int
+  public let isFullCadenceDay: Bool
+
+  public init(
+    dateKey: String,
+    label: String,
+    dots: [CadenceClockDot],
+    gaps: [CadenceClockGap] = [],
+    roundCount: Int? = nil,
+    isFullCadenceDay: Bool = false
+  ) {
+    self.dateKey = dateKey
+    self.label = label
+    self.dots = dots
+    self.gaps = gaps
+    self.roundCount = roundCount ?? dots.count
+    self.isFullCadenceDay = isFullCadenceDay
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case dateKey = "date_key"
+    case label
+    case dots
+    case gaps
+    case roundCount = "round_count"
+    case isFullCadenceDay = "is_full_cadence_day"
+  }
+}
+
+public struct CadenceClockMatrix: Codable, Equatable, Sendable {
+  public let projectID: String
+  public let title: String
+  public let shortLabel: String
+  public let daysCount: Int
+  public let spanLabel: String
+  public let timezoneLabel: String
+  public let totalRounds: Int
+  public let nightRounds: Int
+  public let dayRounds: Int
+  public let expectedFullDayRounds: Int?
+  public let consecutiveFullDays: Int
+  public let postFirstDayRounds: Int
+  public let zeroMissAfterFirstDay: Bool
+  public let medianIntervalMinutes: Double?
+  public let days: [CadenceClockDay]
+  public let summaryLeft: String?
+  public let summaryRight: String?
+
+  public init(
+    projectID: String,
+    title: String,
+    shortLabel: String,
+    daysCount: Int? = nil,
+    spanLabel: String,
+    timezoneLabel: String = "Asia/Shanghai",
+    totalRounds: Int,
+    nightRounds: Int,
+    dayRounds: Int,
+    expectedFullDayRounds: Int? = nil,
+    consecutiveFullDays: Int = 0,
+    postFirstDayRounds: Int = 0,
+    zeroMissAfterFirstDay: Bool = false,
+    medianIntervalMinutes: Double? = nil,
+    days: [CadenceClockDay],
+    summaryLeft: String? = nil,
+    summaryRight: String? = nil
+  ) {
+    self.projectID = projectID
+    self.title = title
+    self.shortLabel = shortLabel
+    self.daysCount = daysCount ?? days.count
+    self.spanLabel = spanLabel
+    self.timezoneLabel = timezoneLabel
+    self.totalRounds = totalRounds
+    self.nightRounds = nightRounds
+    self.dayRounds = dayRounds
+    self.expectedFullDayRounds = expectedFullDayRounds
+    self.consecutiveFullDays = consecutiveFullDays
+    self.postFirstDayRounds = postFirstDayRounds
+    self.zeroMissAfterFirstDay = zeroMissAfterFirstDay
+    self.medianIntervalMinutes = medianIntervalMinutes
+    self.days = days
+    self.summaryLeft = summaryLeft
+    self.summaryRight = summaryRight
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case projectID = "project_id"
+    case title
+    case shortLabel = "short_label"
+    case daysCount = "days_count"
+    case spanLabel = "span_label"
+    case timezoneLabel = "timezone_label"
+    case totalRounds = "total_rounds"
+    case nightRounds = "night_rounds"
+    case dayRounds = "day_rounds"
+    case expectedFullDayRounds = "expected_full_day_rounds"
+    case consecutiveFullDays = "consecutive_full_days"
+    case postFirstDayRounds = "post_first_day_rounds"
+    case zeroMissAfterFirstDay = "zero_miss_after_first_day"
+    case medianIntervalMinutes = "median_interval_minutes"
+    case days
+    case summaryLeft = "summary_left"
+    case summaryRight = "summary_right"
+  }
+}
+
+public struct CadenceRhythmRow: Codable, Equatable, Sendable {
+  public let id: String
+  public let category: CadenceCategory
+  public let rhythmLabel: String
+  public let projectName: String
+  public let spanLabel: String
+  public let roundsLabel: String
+  public let medianIntervalLabel: String
+  public let punctualityNote: String
+  public let nightRoundsLabel: String
+  public let outputLabel: String
+
+  public init(
+    id: String,
+    category: CadenceCategory,
+    rhythmLabel: String,
+    projectName: String,
+    spanLabel: String,
+    roundsLabel: String,
+    medianIntervalLabel: String,
+    punctualityNote: String,
+    nightRoundsLabel: String,
+    outputLabel: String
+  ) {
+    self.id = id
+    self.category = category
+    self.rhythmLabel = rhythmLabel
+    self.projectName = projectName
+    self.spanLabel = spanLabel
+    self.roundsLabel = roundsLabel
+    self.medianIntervalLabel = medianIntervalLabel
+    self.punctualityNote = punctualityNote
+    self.nightRoundsLabel = nightRoundsLabel
+    self.outputLabel = outputLabel
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id
+    case category
+    case rhythmLabel = "rhythm_label"
+    case projectName = "project_name"
+    case spanLabel = "span_label"
+    case roundsLabel = "rounds_label"
+    case medianIntervalLabel = "median_interval_label"
+    case punctualityNote = "punctuality_note"
+    case nightRoundsLabel = "night_rounds_label"
+    case outputLabel = "output_label"
+  }
+}
+
+public struct CadencePlanSummary: Codable, Equatable, Sendable {
+  public let path: String
+  public let name: String
+  public let verified: Int
+  public let running: Int
+  public let uncertain: Int
+  public let blocked: Int
+  public let pending: Int
+  public let total: Int
+
+  public init(
+    path: String,
+    name: String,
+    verified: Int = 0,
+    running: Int = 0,
+    uncertain: Int = 0,
+    blocked: Int = 0,
+    pending: Int = 0,
+    total: Int? = nil
+  ) {
+    self.path = path
+    self.name = name
+    self.verified = verified
+    self.running = running
+    self.uncertain = uncertain
+    self.blocked = blocked
+    self.pending = pending
+    self.total = total ?? (verified + running + uncertain + blocked + pending)
+  }
+}
+
+public struct CadenceAuditReport: Codable, Equatable, Sendable {
+  public let source: CadenceSourceMode
+  public let requestedSource: CadenceSourceMode
+  public let title: String
+  public let subtitle: String
+  public let timezoneLabel: String
+  public let reportPath: String?
+  public let daysWindow: Int
+  public let rangeLabel: String
+  public let axisTicks: [CadenceAxisTick]
+  public let timelineCutoffFraction: Double?
+  public let timeline: [CadenceTimelineItem]
+  public let clockMatrices: [CadenceClockMatrix]
+  public let defaultClockProjectID: String?
+  public let rhythmRows: [CadenceRhythmRow]
+  public let plans: [CadencePlanSummary]
+  public let footerNote: String
+  public let liveJobCount: Int
+  public let generatedAt: Double
+
+  public init(
+    source: CadenceSourceMode,
+    requestedSource: CadenceSourceMode = .combined,
+    title: String = "DotCrew 持续时长与轮次复盘",
+    subtitle: String = "",
+    timezoneLabel: String = "Asia/Shanghai",
+    reportPath: String? = nil,
+    daysWindow: Int = 15,
+    rangeLabel: String = "",
+    axisTicks: [CadenceAxisTick] = [],
+    timelineCutoffFraction: Double? = nil,
+    timeline: [CadenceTimelineItem] = [],
+    clockMatrices: [CadenceClockMatrix] = [],
+    defaultClockProjectID: String? = nil,
+    rhythmRows: [CadenceRhythmRow] = [],
+    plans: [CadencePlanSummary] = [],
+    footerNote: String = "",
+    liveJobCount: Int = 0,
+    generatedAt: Double = Date().timeIntervalSince1970
+  ) {
+    self.source = source
+    self.requestedSource = requestedSource
+    self.title = title
+    self.subtitle = subtitle
+    self.timezoneLabel = timezoneLabel
+    self.reportPath = reportPath
+    self.daysWindow = daysWindow
+    self.rangeLabel = rangeLabel
+    self.axisTicks = axisTicks
+    self.timelineCutoffFraction = timelineCutoffFraction
+    self.timeline = timeline
+    self.clockMatrices = clockMatrices
+    self.defaultClockProjectID = defaultClockProjectID ?? clockMatrices.first?.projectID
+    self.rhythmRows = rhythmRows
+    self.plans = plans
+    self.footerNote = footerNote
+    self.liveJobCount = liveJobCount
+    self.generatedAt = generatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case source
+    case requestedSource = "requested_source"
+    case title
+    case subtitle
+    case timezoneLabel = "timezone_label"
+    case reportPath = "report_path"
+    case daysWindow = "days_window"
+    case rangeLabel = "range_label"
+    case axisTicks = "axis_ticks"
+    case timelineCutoffFraction = "timeline_cutoff_fraction"
+    case timeline
+    case clockMatrices = "clock_matrices"
+    case defaultClockProjectID = "default_clock_project_id"
+    case rhythmRows = "rhythm_rows"
+    case plans
+    case footerNote = "footer_note"
+    case liveJobCount = "live_job_count"
+    case generatedAt = "generated_at"
+  }
+}
+
+public struct DotCrewHealthSummary: Codable, Equatable, Sendable {
+  public let status: String
+  public let appRunning: Bool
+  public let accessibilityTrusted: Bool
+  public let pid: Int32?
+  public let windowTitle: String?
+  public let webAreaReached: Bool
+  public let mode: DotMode?
+  public let activeModel: String?
+  public let canDrive: Bool
+  public let blockerCode: String?
+  public let blockerReason: String?
+  public let runningCount: Int
+  public let queuedCount: Int
+  public let unconfirmedCount: Int
+  public let paused: Bool
+  public let clientAction: ClientAction
+  public let quota: QuotaSnapshot
+  public let probe: DotProbeSnapshot?
+  public let capturedAt: Double
+
+  public init(
+    status: String,
+    appRunning: Bool = false,
+    accessibilityTrusted: Bool = false,
+    pid: Int32? = nil,
+    windowTitle: String? = nil,
+    webAreaReached: Bool = false,
+    mode: DotMode? = nil,
+    activeModel: String? = nil,
+    canDrive: Bool = false,
+    blockerCode: String? = nil,
+    blockerReason: String? = nil,
+    runningCount: Int = 0,
+    queuedCount: Int = 0,
+    unconfirmedCount: Int = 0,
+    paused: Bool = false,
+    clientAction: ClientAction = .watchOrWait,
+    quota: QuotaSnapshot = .empty,
+    probe: DotProbeSnapshot? = nil,
+    capturedAt: Double = Date().timeIntervalSince1970
+  ) {
+    self.status = status
+    self.appRunning = appRunning
+    self.accessibilityTrusted = accessibilityTrusted
+    self.pid = pid
+    self.windowTitle = windowTitle
+    self.webAreaReached = webAreaReached
+    self.mode = mode
+    self.activeModel = activeModel
+    self.canDrive = canDrive
+    self.blockerCode = blockerCode
+    self.blockerReason = blockerReason
+    self.runningCount = runningCount
+    self.queuedCount = queuedCount
+    self.unconfirmedCount = unconfirmedCount
+    self.paused = paused
+    self.clientAction = clientAction
+    self.quota = quota
+    self.probe = probe
+    self.capturedAt = capturedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case status
+    case appRunning = "app_running"
+    case accessibilityTrusted = "accessibility_trusted"
+    case pid
+    case windowTitle = "window_title"
+    case webAreaReached = "web_area_reached"
+    case mode
+    case activeModel = "active_model"
+    case canDrive = "can_drive"
+    case blockerCode = "blocker_code"
+    case blockerReason = "blocker_reason"
+    case runningCount = "running_count"
+    case queuedCount = "queued_count"
+    case unconfirmedCount = "unconfirmed_count"
+    case paused
+    case clientAction = "client_action"
+    case quota
+    case probe
+    case capturedAt = "captured_at"
+  }
+}
+
+public struct DotCrewDashboardPayload: Codable, Equatable, Sendable {
+  public let version: String
+  public let health: DotCrewHealthSummary
+  public let usage: QuotaSnapshot
+  public let cadence: CadenceAuditReport
+  public let recentJobs: [JobRecord]
+  public let selectedProject: String?
+  public let generatedAt: Double
+
+  public init(
+    version: String = DotCrewInfo.version,
+    health: DotCrewHealthSummary,
+    usage: QuotaSnapshot,
+    cadence: CadenceAuditReport,
+    recentJobs: [JobRecord] = [],
+    selectedProject: String? = nil,
+    generatedAt: Double = Date().timeIntervalSince1970
+  ) {
+    self.version = version
+    self.health = health
+    self.usage = usage
+    self.cadence = cadence
+    self.recentJobs = recentJobs
+    self.selectedProject = selectedProject ?? cadence.defaultClockProjectID
+    self.generatedAt = generatedAt
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case version
+    case health
+    case usage
+    case cadence
+    case recentJobs = "recent_jobs"
+    case selectedProject = "selected_project"
+    case generatedAt = "generated_at"
+  }
 }
 
 // MARK: - AX Driver Protocol & Snapshots

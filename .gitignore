@@ -15,6 +15,9 @@ config.jsonc
 dot-probe-*.txt
 .build/
 .swiftpm/
-plugins/dot-wrapper/.build/
-plugins/dot-wrapper/.swiftpm/
-plugins/dot-wrapper/dist/
+plugins/dotcrew-app/.build/
+plugins/dotcrew-app/.swiftpm/
+plugins/dotcrew-app/dist/
+*.app/
+*.icns
+*.iconset/

@@ -1,10 +1,10 @@
 import CoreFoundation
 import Foundation
 
-/// Pure JSON-RPC 2.0 MCP server over stdio (newline-delimited JSON).
+/// Pure JSON-RPC 2.0 MCP server over stdio (newline-delimited JSON) with SEP-1865 MCP App support.
 /// STRICT INVARIANT: ZERO non-JSON-RPC bytes are ever written to stdout;
 /// all diagnostics go strictly to stderr or file logs.
-public final class DotMCPServer {
+public final class DotCrewMCPServer {
   private final class CancelToken {
     private let lock = NSLock()
     private var cancelled = false
@@ -23,7 +23,7 @@ public final class DotMCPServer {
     }
   }
 
-  public let service: DotWorkerService
+  public let service: DotCrewService
   public let supportedProtocolVersions: [String]
 
   private let writeLock = NSLock()
@@ -32,7 +32,7 @@ public final class DotMCPServer {
   private let concurrencyGate = DispatchSemaphore(value: 16)
 
   public init(
-    service: DotWorkerService,
+    service: DotCrewService,
     supportedProtocolVersions: [String] = [
       "2025-11-25",
       "2025-06-18",
@@ -45,7 +45,8 @@ public final class DotMCPServer {
   }
 
   public static let serverInstructions: String =
-    "Dot Worker bridges prompts to macOS ChatGPT.app (com.openai.codex, Dot / ChatGPT mode) with zero-token SQLite WAL watching, commit-point unconfirmed protection, quota-wall fail-fast, and partial-answer preservation. "
+    "DotCrew bridges prompts to macOS ChatGPT.app (com.openai.codex, Dot / ChatGPT mode), runs AutoLoop Cadence Audits (A/B/C), and serves the SEP-1865 MCP App panel (ui://dotcrew/panel.html). "
+    + "Call open_dotcrew_panel({}) to open the live editorial cadence observatory or cadence_audit to query Panels A/B/C directly. "
     + "After submit or followup, immediately run the returned watch_command in a background shell (0 LLM tokens) to wake on completion, unconfirmed state, or quota block. "
     + "NEVER resend an unconfirmed job — call read-only recover_answer(job_id) first. "
     + "If quota_exhausted or model_locked is returned, inspect available_models and reset_at_raw instead of retrying the locked model. "
@@ -55,7 +56,7 @@ public final class DotMCPServer {
 
   public func run() {
     let group = DispatchGroup()
-    let workQueue = DispatchQueue(label: "DotWorker.mcp.calls", attributes: .concurrent)
+    let workQueue = DispatchQueue(label: "DotCrew.mcp.calls", attributes: .concurrent)
 
     while let line = readLine(strippingNewline: true) {
       let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,11 +170,12 @@ public final class DotMCPServer {
           "protocolVersion": chosen,
           "capabilities": [
             "tools": ["listChanged": false],
+            "resources": ["listChanged": false],
           ],
           "instructions": Self.serverInstructions,
           "serverInfo": [
-            "name": "dot_worker",
-            "version": DotWorkerInfo.version,
+            "name": "dotcrew",
+            "version": DotCrewInfo.version,
           ],
         ],
       ]
@@ -192,6 +194,51 @@ public final class DotMCPServer {
         "result": [
           "tools": Self.toolDefinitions,
         ],
+      ]
+
+    case "resources/list":
+      return [
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": [
+          "resources": [MCPAppUI.resourceDefinition],
+        ],
+      ]
+
+    case "resources/read":
+      guard let uri = params["uri"] as? String, !uri.isEmpty else {
+        return [
+          "jsonrpc": "2.0",
+          "id": id,
+          "error": ["code": -32602, "message": "Missing resource uri"],
+        ]
+      }
+      do {
+        let payload = try MCPAppUI.readResource(uri: uri, version: DotCrewInfo.version)
+        return [
+          "jsonrpc": "2.0",
+          "id": id,
+          "result": payload,
+        ]
+      } catch let problem as DotProblem where problem.code == "resource_not_found" {
+        return [
+          "jsonrpc": "2.0",
+          "id": id,
+          "error": ["code": -32002, "message": "Resource not found: \(uri)"],
+        ]
+      } catch {
+        return [
+          "jsonrpc": "2.0",
+          "id": id,
+          "error": ["code": -32603, "message": error.localizedDescription],
+        ]
+      }
+
+    case "prompts/list":
+      return [
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": ["prompts": [Any]()],
       ]
 
     case "tools/call":
@@ -259,7 +306,7 @@ public final class DotMCPServer {
     }
   }
 
-  // MARK: - Tool Dispatch (All 9 MCP Tools)
+  // MARK: - Tool Dispatch (11 Model Tools + 1 App-Only UI Action Tool)
 
   private func dispatchTool(
     name: String,
@@ -267,6 +314,38 @@ public final class DotMCPServer {
     isCancelled: () -> Bool
   ) throws -> [String: Any] {
     switch name {
+    case "open_dotcrew_panel":
+      let reportPath = try optString(args, "report_path")
+      let days = try optInt(args, "days") ?? 30
+      let source = try parseCadenceSource(args["source"]) ?? .combined
+      let selectedProject =
+        try optString(args, "selected_project") ?? optString(args, "project_id")
+      let windowHint = try optString(args, "window_title_hint")
+      let pidHint = try optInt32(args, "pid_hint")
+      let payload = try service.dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: source,
+        selectedProject: selectedProject,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return try DotJSON.encodeObject(payload)
+
+    case "cadence_audit":
+      let reportPath = try optString(args, "report_path")
+      let days = try optInt(args, "days") ?? 30
+      let source = try parseCadenceSource(args["source"]) ?? .combined
+      let selectedProject =
+        try optString(args, "selected_project") ?? optString(args, "project_id")
+      let report = service.cadenceAudit(
+        reportPath: reportPath,
+        days: days,
+        source: source,
+        selectedProject: selectedProject
+      )
+      return try DotJSON.encodeObject(report)
+
     case "health_check":
       let windowHint = try optString(args, "window_title_hint")
       let pidHint = try optInt32(args, "pid_hint")
@@ -380,6 +459,10 @@ public final class DotMCPServer {
       let res = try service.listJobs(limit: limit, state: stateFilter)
       return try DotJSON.encodeObject(res)
 
+    case "dotcrew_ui_action":
+      let action = try reqString(args, "action")
+      return try service.handleUIAction(action: action, params: args)
+
     default:
       throw DotProblem("unknown_tool", message: "Unknown tool: \(name)")
     }
@@ -389,6 +472,22 @@ public final class DotMCPServer {
 
   private func isJSONBool(_ val: Any) -> Bool {
     CFGetTypeID(val as CFTypeRef) == CFBooleanGetTypeID()
+  }
+
+  private func parseCadenceSource(_ raw: Any?) throws -> CadenceSourceMode? {
+    guard let raw, !(raw is NSNull) else { return nil }
+    guard let str = raw as? String else {
+      throw DotProblem("invalid_params", message: "Invalid string parameter: source")
+    }
+    let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty { return nil }
+    guard let parsed = CadenceSourceMode(rawValue: lower), parsed != .empty else {
+      throw DotProblem(
+        "invalid_source",
+        message: "Invalid source '\(str)'. Use 'combined', 'live', or 'report_json'."
+      )
+    }
+    return parsed
   }
 
   private func reqString(_ args: [String: Any], _ key: String) throws -> String {
@@ -492,7 +591,7 @@ public final class DotMCPServer {
     FileHandle.standardOutput.write(bytes)
   }
 
-  // MARK: - Complete Tool Definitions (9 Tools)
+  // MARK: - Complete Tool Definitions (12 Tools: 11 Model-Facing + 1 App-Only)
 
   private static func annotations(
     title: String,
@@ -512,9 +611,97 @@ public final class DotMCPServer {
 
   public static let toolDefinitions: [[String: Any]] = [
     [
+      "name": "open_dotcrew_panel",
+      "description":
+        "Open the live DotCrew AutoLoop Cadence Audit (Panels A/B/C) & queue observatory panel (SEP-1865 MCP App ui://dotcrew/panel.html in aux_pane/global, or full DotCrewDashboardPayload JSON in CLI hosts). Accepts empty {} arguments.",
+      "annotations": annotations(
+        title: "Open DotCrew Panel",
+        readOnly: true,
+        destructive: false,
+        idempotent: true,
+        openWorld: false
+      ),
+      "_meta": MCPAppUI.entrypointMeta,
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "report_path": [
+            "type": "string",
+            "description": "Optional path to an AutoLoop evidence/report.json file.",
+          ],
+          "days": [
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 30,
+            "description": "Lookback window in days for live queue jobs.",
+          ],
+          "source": [
+            "type": "string",
+            "enum": ["combined", "live", "report_json"],
+            "default": "combined",
+            "description": "Cadence data source selector.",
+          ],
+          "selected_project": [
+            "type": "string",
+            "description": "Optional Panel B clock matrix project ID (e.g. 'aaai', 'spider', 'dotcrew_queue').",
+          ],
+          "window_title_hint": [
+            "type": "string",
+            "description": "Optional ChatGPT.app window title hint.",
+          ],
+          "pid_hint": [
+            "type": "integer",
+            "description": "Optional ChatGPT.app process ID hint.",
+          ],
+        ],
+        "additionalProperties": false,
+      ],
+    ],
+    [
+      "name": "cadence_audit",
+      "description":
+        "Compute AutoLoop Cadence Audit Panels A (duration timeline + handoffs), B (24h x Days clock dot matrix), and C (Booktabs rhythm comparison table) from real QueueStore WAL jobs, evidence/report.json, and local plan files with honest source attribution.",
+      "annotations": annotations(
+        title: "Cadence Audit",
+        readOnly: true,
+        destructive: false,
+        idempotent: true,
+        openWorld: false
+      ),
+      "_meta": MCPAppUI.panelMeta,
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "report_path": [
+            "type": "string",
+            "description": "Optional path to an AutoLoop evidence/report.json file.",
+          ],
+          "days": [
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "default": 30,
+            "description": "Lookback window in days for live SQLite queue jobs.",
+          ],
+          "source": [
+            "type": "string",
+            "enum": ["combined", "live", "report_json"],
+            "default": "combined",
+            "description": "Data source mode ('combined', 'live', or 'report_json').",
+          ],
+          "selected_project": [
+            "type": "string",
+            "description": "Optional preferred Panel B clock matrix project ID ('aaai', 'spider', 'dotcrew_queue').",
+          ],
+        ],
+        "additionalProperties": false,
+      ],
+    ],
+    [
       "name": "health_check",
       "description":
-        "Read-only health check for Dot Worker: verifies SQLite WAL queue, live ChatGPT.app AX WebArea reachability, active/unconfirmed counts, quota banner state, and recommended client_action.",
+        "Read-only health check for DotCrew: verifies SQLite WAL queue, live ChatGPT.app AX WebArea reachability, active/unconfirmed counts, quota banner state, and recommended client_action.",
       "annotations": annotations(
         title: "Health Check",
         readOnly: true,
@@ -522,6 +709,7 @@ public final class DotMCPServer {
         idempotent: true,
         openWorld: false
       ),
+      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -542,12 +730,13 @@ public final class DotMCPServer {
       "description":
         "Submit a prompt to macOS ChatGPT.app (Dot or ChatGPT mode). Enforces pre-send quota/model-lock fail-fast and commit-point unconfirmed dedup protection (never resends an unconfirmed request_id). Immediately arm the returned watch_command in a background shell for 0-token wakeup.",
       "annotations": annotations(
-        title: "Submit Dot Job",
+        title: "Submit DotCrew Job",
         readOnly: false,
         destructive: false,
         idempotent: false,
         openWorld: true
       ),
+      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -604,6 +793,7 @@ public final class DotMCPServer {
         idempotent: false,
         openWorld: true
       ),
+      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -642,6 +832,7 @@ public final class DotMCPServer {
         idempotent: true,
         openWorld: false
       ),
+      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -665,6 +856,7 @@ public final class DotMCPServer {
         idempotent: true,
         openWorld: false
       ),
+      "_meta": MCPAppUI.panelMeta,
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -810,7 +1002,88 @@ public final class DotMCPServer {
         "additionalProperties": false,
       ],
     ],
+    [
+      "name": "dotcrew_ui_action",
+      "description":
+        "App-only SEP-1865 UI control bridge for the DotCrew Cadence Observatory panel (refresh, switch_source, select_project, recover_job, and cancel_job with explicit confirm=true).",
+      "annotations": annotations(
+        title: "DotCrew UI Action",
+        readOnly: false,
+        destructive: false,
+        idempotent: false,
+        openWorld: false
+      ),
+      "_meta": MCPAppUI.appOnlyMeta,
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "action": [
+            "type": "string",
+            "enum": [
+              "refresh",
+              "switch_source",
+              "select_project",
+              "recover_job",
+              "cancel_job",
+            ],
+            "description": "UI bridge action to execute.",
+          ],
+          "source": [
+            "type": "string",
+            "enum": ["combined", "live", "report_json"],
+            "description": "Cadence data source filter.",
+          ],
+          "project_id": [
+            "type": "string",
+            "description": "Target Panel B clock matrix project ID.",
+          ],
+          "selected_project": [
+            "type": "string",
+            "description": "Alias for project_id.",
+          ],
+          "report_path": [
+            "type": "string",
+            "description": "Optional evidence/report.json path.",
+          ],
+          "days": [
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "description": "Lookback window in days.",
+          ],
+          "job_id": [
+            "type": "string",
+            "description": "Target job ID for recover_job or cancel_job.",
+          ],
+          "allow_switch": [
+            "type": "boolean",
+            "default": true,
+            "description": "Optional sidebar switch flag for recover_job.",
+          ],
+          "confirm": [
+            "type": "boolean",
+            "description": "MUST be explicitly true for cancel_job.",
+          ],
+          "force": [
+            "type": "boolean",
+            "default": false,
+            "description": "Optional force flag for cancel_job.",
+          ],
+          "window_title_hint": [
+            "type": "string",
+            "description": "Optional ChatGPT.app window title hint.",
+          ],
+          "pid_hint": [
+            "type": "integer",
+            "description": "Optional ChatGPT.app process ID hint.",
+          ],
+        ],
+        "required": ["action"],
+        "additionalProperties": false,
+      ],
+    ],
   ]
 }
 
-public typealias MCPServer = DotMCPServer
+public typealias DotMCPServer = DotCrewMCPServer
+public typealias MCPServer = DotCrewMCPServer

@@ -35,7 +35,7 @@ public enum DotJSON {
   }
 }
 
-public enum DotWorkerLogger {
+public enum DotCrewLogger {
   private static let lock = NSLock()
 
   public static func log(_ message: String, toFile fileURL: URL? = nil, echoStderr: Bool = false) {
@@ -72,6 +72,8 @@ public enum DotWorkerLogger {
     }
   }
 }
+
+public typealias DotWorkerLogger = DotCrewLogger
 
 // MARK: - Service Response Contracts
 
@@ -487,9 +489,9 @@ public enum DotPolicyEvaluator {
   }
 }
 
-// MARK: - Scheduler Runtime Engine (`DotScheduler`)
+// MARK: - Scheduler Runtime Engine (`DotCrewScheduler`)
 
-public final class DotScheduler {
+public final class DotCrewScheduler {
   private struct RunningJobState {
     var startedAt: Double
     var lastProgressAt: Double
@@ -500,13 +502,13 @@ public final class DotScheduler {
 
   public let store: QueueStore
   public let driver: DotAXDriving
-  public let paths: DotWorkerPaths
-  public let settings: DotWorkerSettings
+  public let paths: DotCrewPaths
+  public let settings: DotCrewSettings
   public let probeWhenIdle: Bool
 
   private let clock: () -> Double
   private let tickLock = NSRecursiveLock()
-  private let serialQueue = DispatchQueue(label: "DotWorker.scheduler", qos: .userInitiated)
+  private let serialQueue = DispatchQueue(label: "DotCrew.scheduler", qos: .userInitiated)
   private var runningTracker: [String: RunningJobState] = [:]
   private var timer: DispatchSourceTimer?
   private var notifyObserver: DotQueueObserver?
@@ -516,15 +518,15 @@ public final class DotScheduler {
   public init(
     store: QueueStore,
     driver: DotAXDriving,
-    paths: DotWorkerPaths = .current,
-    settings: DotWorkerSettings? = nil,
+    paths: DotCrewPaths = .current,
+    settings: DotCrewSettings? = nil,
     probeWhenIdle: Bool = false,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) {
     self.store = store
     self.driver = driver
     self.paths = paths
-    self.settings = settings ?? DotWorkerSettings.load(from: paths.settingsJSON)
+    self.settings = settings ?? DotCrewSettings.load(from: paths.settingsJSON)
     self.probeWhenIdle = probeWhenIdle
     self.clock = clock
     self.latestQuota = Self.readCachedQuota(from: paths.usageJSON)
@@ -537,7 +539,7 @@ public final class DotScheduler {
 
   // MARK: - Daemon Ownership Lock
 
-  public static func isDaemonOnline(paths: DotWorkerPaths = .current) -> Bool {
+  public static func isDaemonOnline(paths: DotCrewPaths = .current) -> Bool {
     try? paths.ensureDataDir()
     let fd = Darwin.open(paths.workerLock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     guard fd >= 0 else { return false }
@@ -685,11 +687,11 @@ public final class DotScheduler {
     } catch let p as DotProblem {
       blockerCode = p.code
       blockerReason = p.message
-      DotWorkerLogger.log("Scheduler tick error: \(p.description)", toFile: paths.workerLog)
+      DotCrewLogger.log("Scheduler tick error: \(p.description)", toFile: paths.workerLog)
     } catch {
       blockerCode = "scheduler_error"
       blockerReason = error.localizedDescription
-      DotWorkerLogger.log("Scheduler tick error: \(error.localizedDescription)", toFile: paths.workerLog)
+      DotCrewLogger.log("Scheduler tick error: \(error.localizedDescription)", toFile: paths.workerLog)
     }
 
     let finalActive = (try? store.activeJobs()) ?? []
@@ -709,7 +711,7 @@ public final class DotScheduler {
     let ready = WorkerReadySnapshot(
       state: workerState,
       pid: ProcessInfo.processInfo.processIdentifier,
-      version: DotWorkerInfo.version,
+      version: DotCrewInfo.version,
       running: runningCount,
       queued: queuedCount,
       mode: mode,
@@ -1136,14 +1138,16 @@ public final class DotScheduler {
   }
 }
 
-// MARK: - High-Level Service Orchestration (`DotWorkerService`)
+public typealias DotScheduler = DotCrewScheduler
 
-public final class DotWorkerService {
+// MARK: - High-Level Service Orchestration (`DotCrewService`)
+
+public final class DotCrewService {
   public let store: QueueStore
   public let driver: DotAXDriving
-  public let paths: DotWorkerPaths
-  public let settings: DotWorkerSettings
-  public let scheduler: DotScheduler
+  public let paths: DotCrewPaths
+  public let settings: DotCrewSettings
+  public let scheduler: DotCrewScheduler
   public let binaryName: String
 
   private let clock: () -> Double
@@ -1151,13 +1155,13 @@ public final class DotWorkerService {
   public init(
     store: QueueStore,
     driver: DotAXDriving,
-    paths: DotWorkerPaths = .current,
-    settings: DotWorkerSettings? = nil,
-    scheduler: DotScheduler? = nil,
-    binaryName: String = "DotWorker",
+    paths: DotCrewPaths = .current,
+    settings: DotCrewSettings? = nil,
+    scheduler: DotCrewScheduler? = nil,
+    binaryName: String = DotCrewInfo.cliName,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) {
-    let resolvedSettings = settings ?? DotWorkerSettings.load(from: paths.settingsJSON)
+    let resolvedSettings = settings ?? DotCrewSettings.load(from: paths.settingsJSON)
     self.store = store
     self.driver = driver
     self.paths = paths
@@ -1166,7 +1170,7 @@ public final class DotWorkerService {
     self.clock = clock
     self.scheduler =
       scheduler
-      ?? DotScheduler(
+      ?? DotCrewScheduler(
         store: store,
         driver: driver,
         paths: paths,
@@ -1177,9 +1181,9 @@ public final class DotWorkerService {
 
   public convenience init(
     driver: DotAXDriving = DotAXEngine(),
-    paths: DotWorkerPaths = .current,
-    settings: DotWorkerSettings? = nil,
-    binaryName: String = "DotWorker",
+    paths: DotCrewPaths = .current,
+    settings: DotCrewSettings? = nil,
+    binaryName: String = DotCrewInfo.cliName,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) throws {
     try paths.ensureDataDir()
@@ -1262,8 +1266,8 @@ public final class DotWorkerService {
 
     return DotHealthResponse(
       ok: ok,
-      version: DotWorkerInfo.version,
-      targetBundleID: DotWorkerInfo.targetBundleID,
+      version: DotCrewInfo.version,
+      targetBundleID: DotCrewInfo.targetBundleID,
       dataDir: paths.dataDir.path,
       journalMode: journalMode,
       walMode: journalMode == "wal",
@@ -1736,6 +1740,292 @@ public final class DotWorkerService {
     )
   }
 
+  // MARK: - 10. AutoLoop Cadence Audit & Live Dashboard
+
+  private func effectiveSettings() -> DotCrewSettings {
+    if FileManager.default.fileExists(atPath: paths.settingsJSON.path) {
+      return DotCrewSettings.load(from: paths.settingsJSON)
+    }
+    return settings
+  }
+
+  public func cadenceAudit(
+    reportPath: String? = nil,
+    days: Int = 30,
+    source: CadenceSourceMode = .combined,
+    selectedProject: String? = nil,
+    autoDiscoverReport: Bool = true,
+    timeZone: TimeZone = CadenceAuditEngine.defaultTimeZone
+  ) -> CadenceAuditReport {
+    let resolvedDays = max(1, days)
+    return CadenceAuditEngine.audit(
+      store: store,
+      settings: effectiveSettings(),
+      reportPath: Self.nonEmptyTrimmed(reportPath),
+      planPaths: nil,
+      requestedSource: source,
+      daysWindow: resolvedDays,
+      selectedProject: Self.nonEmptyTrimmed(selectedProject),
+      autoDiscoverReport: autoDiscoverReport,
+      timeZone: timeZone,
+      now: Date(timeIntervalSince1970: clock())
+    )
+  }
+
+  public func dashboardPayload(
+    reportPath: String? = nil,
+    days: Int = 30,
+    source: CadenceSourceMode = .combined,
+    selectedProject: String? = nil,
+    windowTitleHint: String? = nil,
+    pidHint: Int32? = nil,
+    recentLimit: Int = 20,
+    autoDiscoverReport: Bool = true
+  ) throws -> DotCrewDashboardPayload {
+    let now = clock()
+    let healthResp = try healthCheck(windowTitleHint: windowTitleHint, pidHint: pidHint)
+
+    let healthStatus: String
+    if healthResp.paused {
+      healthStatus = "paused"
+    } else if healthResp.quota.exhausted || healthResp.quota.upgradeRequired {
+      healthStatus = "quota_exhausted"
+    } else if let bc = healthResp.blockerCode, !bc.isEmpty {
+      healthStatus = bc
+    } else if !healthResp.probe.appRunning {
+      healthStatus = "chatgpt_not_running"
+    } else if !healthResp.probe.accessibilityTrusted {
+      healthStatus = "accessibility_required"
+    } else if !healthResp.probe.webAreaReached {
+      healthStatus = "ax_tree_not_materialized"
+    } else if healthResp.runningCount > 0 {
+      healthStatus = "busy"
+    } else {
+      healthStatus = "ready"
+    }
+
+    let summary = DotCrewHealthSummary(
+      status: healthStatus,
+      appRunning: healthResp.probe.appRunning,
+      accessibilityTrusted: healthResp.probe.accessibilityTrusted,
+      pid: healthResp.probe.pid,
+      windowTitle: healthResp.probe.windowTitle,
+      webAreaReached: healthResp.probe.webAreaReached,
+      mode: healthResp.probe.mode,
+      activeModel: healthResp.quota.activeModel,
+      canDrive: healthResp.probe.canDrive,
+      blockerCode: healthResp.blockerCode,
+      blockerReason: healthResp.blockerReason,
+      runningCount: healthResp.runningCount,
+      queuedCount: healthResp.queuedCount,
+      unconfirmedCount: healthResp.unconfirmedCount,
+      paused: healthResp.paused,
+      clientAction: healthResp.clientAction,
+      quota: healthResp.quota,
+      probe: healthResp.probe,
+      capturedAt: now
+    )
+
+    let cadence = cadenceAudit(
+      reportPath: reportPath,
+      days: days,
+      source: source,
+      selectedProject: selectedProject,
+      autoDiscoverReport: autoDiscoverReport
+    )
+    let recentJobs = try store.listJobs(limit: max(1, min(recentLimit, 100)), state: nil)
+    let resolvedSelected = Self.nonEmptyTrimmed(selectedProject) ?? cadence.defaultClockProjectID
+
+    return DotCrewDashboardPayload(
+      version: DotCrewInfo.version,
+      health: summary,
+      usage: healthResp.quota,
+      cadence: cadence,
+      recentJobs: recentJobs,
+      selectedProject: resolvedSelected,
+      generatedAt: now
+    )
+  }
+
+  /// Executes an app-only SEP-1865 UI bridge action (`dotcrew_ui_action`) and returns a freshly
+  /// rendered `dashboard` payload alongside the action receipt.
+  public func handleUIAction(
+    action: String,
+    params: [String: Any] = [:]
+  ) throws -> [String: Any] {
+    let normalizedAction = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let reportPath = Self.stringParam(params, "report_path")
+    let days = Self.intParam(params, "days") ?? 30
+    let windowHint = Self.stringParam(params, "window_title_hint")
+    let pidHint = Self.int32Param(params, "pid_hint")
+    let sourceParam = try Self.parseSourceParam(params["source"])
+    let selectedParam =
+      Self.stringParam(params, "project_id") ?? Self.stringParam(params, "selected_project")
+
+    switch normalizedAction {
+    case "refresh":
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return [
+        "ok": true,
+        "action": "refresh",
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "switch_source":
+      guard let rawSource = params["source"], !(rawSource is NSNull),
+        let resolvedSource = try Self.parseSourceParam(rawSource)
+      else {
+        throw DotProblem(
+          "invalid_source",
+          message: "switch_source requires source in ['combined', 'live', 'report_json']."
+        )
+      }
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: resolvedSource,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return [
+        "ok": true,
+        "action": "switch_source",
+        "source": resolvedSource.rawValue,
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "select_project":
+      guard let projectID = selectedParam, !projectID.isEmpty else {
+        throw DotProblem(
+          "missing_project_id",
+          message: "select_project requires project_id (or selected_project)."
+        )
+      }
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: projectID,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return [
+        "ok": true,
+        "action": "select_project",
+        "selected_project": projectID,
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "recover_job":
+      guard let jobID = Self.stringParam(params, "job_id") else {
+        throw DotProblem("missing_job_id", message: "recover_job requires job_id.")
+      }
+      let allowSwitch = Self.boolParam(params, "allow_switch") ?? true
+      let jobResp = try recoverAnswer(jobID: jobID, allowSwitch: allowSwitch)
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return [
+        "ok": true,
+        "action": "recover_job",
+        "job": try DotJSON.encodeObject(jobResp),
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    case "cancel_job":
+      guard let jobID = Self.stringParam(params, "job_id") else {
+        throw DotProblem("missing_job_id", message: "cancel_job requires job_id.")
+      }
+      guard Self.boolParam(params, "confirm") == true else {
+        throw DotProblem(
+          "confirm_required",
+          message: "Explicit confirm=true is required before canceling a job via dotcrew_ui_action."
+        )
+      }
+      let force = Self.boolParam(params, "force") ?? false
+      let jobResp = try cancelJob(jobID: jobID, force: force)
+      let payload = try dashboardPayload(
+        reportPath: reportPath,
+        days: days,
+        source: sourceParam ?? .combined,
+        selectedProject: selectedParam,
+        windowTitleHint: windowHint,
+        pidHint: pidHint
+      )
+      return [
+        "ok": true,
+        "action": "cancel_job",
+        "job": try DotJSON.encodeObject(jobResp),
+        "dashboard": try DotJSON.encodeObject(payload),
+      ]
+
+    default:
+      throw DotProblem(
+        "unsupported_ui_action",
+        message: "Unsupported dotcrew_ui_action '\(action)'. Use refresh, switch_source, select_project, recover_job, or cancel_job."
+      )
+    }
+  }
+
+  private static func parseSourceParam(_ raw: Any?) throws -> CadenceSourceMode? {
+    guard let raw, !(raw is NSNull) else { return nil }
+    guard let str = raw as? String else {
+      throw DotProblem("invalid_source", message: "source must be a string.")
+    }
+    let lower = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty { return nil }
+    guard let mode = CadenceSourceMode(rawValue: lower), mode != .empty else {
+      throw DotProblem(
+        "invalid_source",
+        message: "Unknown source '\(str)'. Use 'combined', 'live', or 'report_json'."
+      )
+    }
+    return mode
+  }
+
+  private static func stringParam(_ params: [String: Any], _ key: String) -> String? {
+    guard let val = params[key] as? String else { return nil }
+    return nonEmptyTrimmed(val)
+  }
+
+  private static func intParam(_ params: [String: Any], _ key: String) -> Int? {
+    guard let val = params[key], !(val is NSNull) else { return nil }
+    if CFGetTypeID(val as CFTypeRef) == CFBooleanGetTypeID() { return nil }
+    if let i = val as? Int { return i }
+    if let d = val as? Double, d.rounded() == d, d >= Double(Int.min), d <= Double(Int.max) {
+      return Int(d)
+    }
+    return nil
+  }
+
+  private static func int32Param(_ params: [String: Any], _ key: String) -> Int32? {
+    guard let i = intParam(params, key), i >= Int(Int32.min), i <= Int(Int32.max) else {
+      return nil
+    }
+    return Int32(i)
+  }
+
+  private static func boolParam(_ params: [String: Any], _ key: String) -> Bool? {
+    guard let val = params[key], !(val is NSNull) else { return nil }
+    guard CFGetTypeID(val as CFTypeRef) == CFBooleanGetTypeID(), let b = val as? Bool else {
+      return nil
+    }
+    return b
+  }
+
   // MARK: - Convenience Passthroughs
 
   public func probe(
@@ -1934,3 +2224,5 @@ public final class DotWorkerService {
     return trimmed
   }
 }
+
+public typealias DotWorkerService = DotCrewService

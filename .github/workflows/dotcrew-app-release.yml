@@ -1,0 +1,160 @@
+name: DotCrew.app macOS CI & Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dotcrew-app/**"
+      - ".github/workflows/dotcrew-app-release.yml"
+    tags:
+      - "dotcrew-v*"
+  pull_request:
+    paths:
+      - "plugins/dotcrew-app/**"
+      - ".github/workflows/dotcrew-app-release.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag to publish a GitHub Release (leave empty for CI build & artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test-macos:
+    name: Test Python + Swift & Build DotCrew.app (macOS Universal 2)
+    runs-on: macos-15
+    steps:
+      - name: Checkout DotCrew
+        uses: actions/checkout@v4
+
+      - name: Show Python & Swift toolchains
+        run: |
+          python3 --version
+          swift --version
+          uname -m
+
+      - name: Run Python repository tests & offline demo
+        run: |
+          python3 -B -m unittest discover -s tests && python3 -B dotloop.py demo
+
+      - name: Run SwiftPM unit tests (-warnings-as-errors)
+        run: |
+          cd plugins/dotcrew-app && swift test -j 4 --scratch-path "$RUNNER_TEMP/dotcrew-test-build" -Xswiftc -warnings-as-errors
+
+      - name: Build Universal 2 ad-hoc signed DotCrew.app
+        run: |
+          bash plugins/dotcrew-app/scripts/build-app.sh \
+            --universal \
+            --ad-hoc \
+            --out "$RUNNER_TEMP/dotcrew-dist" \
+            --scratch-path "$RUNNER_TEMP/dotcrew-build"
+
+      - name: Verify Universal 2 bundle, codesign & package archive
+        id: pkg
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          APP="$RUNNER_TEMP/dotcrew-dist/DotCrew.app"
+          BIN="$APP/Contents/MacOS/DotCrew"
+
+          test -d "$APP"
+          test -x "$BIN"
+
+          lipo -info "$BIN"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Detected architectures: $ARCHS"
+          echo "$ARCHS" | grep -qw arm64
+          echo "$ARCHS" | grep -qw x86_64
+
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          "$BIN" --version
+          "$BIN" --check
+
+          # Guard: zero Swift build caches or .app binaries inside the Git checkout
+          test ! -e plugins/dotcrew-app/.build
+          test ! -e plugins/dotcrew-app/dist
+          if find . -maxdepth 4 -name '*.app' -not -path './.git/*' | grep -q .; then
+            echo "Unexpected .app bundle found inside repository checkout" >&2
+            exit 1
+          fi
+
+          VERSION=$(tr -d ' \t\r\n' < plugins/dotcrew-app/VERSION)
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            TAG="$REF_NAME"
+          elif [[ -n "$INPUT_RELEASE_TAG" ]]; then
+            TAG="$INPUT_RELEASE_TAG"
+          else
+            TAG="dotcrew-v${VERSION}"
+          fi
+
+          ARCHIVE="DotCrew-${TAG}-macos.zip"
+          (cd "$RUNNER_TEMP/dotcrew-dist" && ditto -c -k --sequesterRsrc --keepParent DotCrew.app "$RUNNER_TEMP/$ARCHIVE")
+          (cd "$RUNNER_TEMP" && shasum -a 256 "$ARCHIVE" > SHA256SUMS.txt && shasum -a 256 -c SHA256SUMS.txt)
+          cat "$RUNNER_TEMP/SHA256SUMS.txt"
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload CI build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotcrew-app-macos
+          path: |
+            ${{ runner.temp }}/${{ steps.pkg.outputs.archive }}
+            ${{ runner.temp }}/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/dotcrew-v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+        run: |
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' \
+            "## DotCrew.app (\`${TAG}\`)" \
+            "" \
+            "> **仅限 macOS 14.0+（Universal 2: arm64 + x86_64）** · 原生 Swift 菜单栏总控台、AutoLoop 节奏复盘引擎（A / B / C 三联视图）、反向 MCP 引擎（SQLite WAL + 0-Token \`watch\`）与 SEP-1865 MCP App 活面板（\`ui://dotcrew/panel.html\`）。" \
+            "" \
+            "### 发布产物" \
+            "- \`${ARCHIVE}\`（\`ditto\` 打包的完整 \`DotCrew.app\` Universal 2 应用包，内置 \`DotCrew\` 二进制、图标、\`README.md\` 与 \`SKILL.md\`）" \
+            "- \`SHA256SUMS.txt\`" \
+            "" \
+            "### 校验、安装与接入" \
+            "\`\`\`sh" \
+            "shasum -a 256 -c SHA256SUMS.txt" \
+            "ditto -x -k ${ARCHIVE} ./dotcrew-unpack" \
+            "xattr -dr com.apple.quarantine ./dotcrew-unpack/DotCrew.app" \
+            "mv ./dotcrew-unpack/DotCrew.app /Applications/DotCrew.app" \
+            "/Applications/DotCrew.app/Contents/MacOS/DotCrew install-cli" \
+            "dotcrew --check && dotcrew probe --json" \
+            "\`\`\`" \
+            "" \
+            "### 一行接入主 Coding Agent（MCP）" \
+            "\`\`\`sh" \
+            "agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
+            "codex mcp add dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
+            "claude mcp add --transport stdio dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp" \
+            "\`\`\`" \
+            "" \
+            "详细说明、Cadence 复盘命令与权限配置见 \`plugins/dotcrew-app/README.md\`。" \
+            > "$NOTES"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$RUNNER_TEMP/$ARCHIVE" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$RUNNER_TEMP/$ARCHIVE" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              --title "DotCrew.app ${TAG}" \
+              --notes-file "$NOTES"
+          fi

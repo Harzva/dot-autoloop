@@ -136,13 +136,13 @@ public struct WatchResult: Codable, Equatable, Sendable {
 /// any watched job reaches a terminal, `unconfirmed`, or quota-blocked state.
 public final class WatchCommand {
   public let store: QueueStore
-  public let paths: DotWorkerPaths
+  public let paths: DotCrewPaths
   public let binaryName: String
 
   public init(
     store: QueueStore,
-    paths: DotWorkerPaths = .current,
-    binaryName: String = "DotWorker"
+    paths: DotCrewPaths = .current,
+    binaryName: String = DotCrewInfo.cliName
   ) {
     self.store = store
     self.paths = paths
@@ -150,8 +150,8 @@ public final class WatchCommand {
   }
 
   public convenience init(
-    paths: DotWorkerPaths = .current,
-    binaryName: String = "DotWorker"
+    paths: DotCrewPaths = .current,
+    binaryName: String = DotCrewInfo.cliName
   ) throws {
     let store = try QueueStore(paths: paths)
     self.init(store: store, paths: paths, binaryName: binaryName)
@@ -163,7 +163,7 @@ public final class WatchCommand {
     allActive: Bool = false,
     pollSec: Double = 0.5,
     maxWaitSec: Double = 0.0,
-    binaryName: String = "DotWorker",
+    binaryName: String = DotCrewInfo.cliName,
     isCancelled: () -> Bool = { false }
   ) throws -> WatchResult {
     let watcher = WatchCommand(store: store, binaryName: binaryName)

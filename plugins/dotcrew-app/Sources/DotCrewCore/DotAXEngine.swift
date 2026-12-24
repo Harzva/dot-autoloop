@@ -177,12 +177,13 @@ public struct BackgroundFocusGuard {
   public let startedAt: Double
 
   public static func capture(
-    targetBundleID: String = DotWorkerInfo.targetBundleID,
+    targetBundleID: String = DotCrewInfo.targetBundleID,
     excludingBundleIDs: Set<String> = []
   ) -> BackgroundFocusGuard {
     let front: NSRunningApplication? = dotOnMain { NSWorkspace.shared.frontmostApplication }
     var excluded = excludingBundleIDs
     excluded.insert(targetBundleID)
+    excluded.insert(DotCrewInfo.bundleID)
     if let selfBundle = Bundle.main.bundleIdentifier {
       excluded.insert(selfBundle)
     }
@@ -342,7 +343,7 @@ public final class DotAXEngine: DotAXDriving {
   public let maxParentHops: Int
 
   public init(
-    bundleID: String = DotWorkerInfo.targetBundleID,
+    bundleID: String = DotCrewInfo.targetBundleID,
     userIdleThresholdSec: Double = 4.0,
     maxParentHops: Int = 35
   ) {
@@ -366,7 +367,7 @@ public final class DotAXEngine: DotAXDriving {
         accessibilityTrusted: false,
         pid: apps.first?.processIdentifier,
         blockerCode: "accessibility_required",
-        blockerReason: "macOS Accessibility permission is required for DotWorker"
+        blockerReason: "macOS Accessibility permission is required for \(DotCrewInfo.appName)"
       )
     }
 

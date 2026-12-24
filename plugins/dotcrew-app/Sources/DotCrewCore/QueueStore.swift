@@ -6,7 +6,7 @@ import notify
 // MARK: - Darwin Queue Change Notification IPC
 
 public enum DotQueueNotify {
-  public static let queueChangedName = DotWorkerInfo.queueChangedNotification
+  public static let queueChangedName = DotCrewInfo.queueChangedNotification
 
   public static func postQueueChanged() {
     _ = notify_post(queueChangedName)
@@ -39,7 +39,7 @@ public final class DotQueueWakeupWaiter {
   private var observer: DotQueueObserver?
 
   public init() {
-    let q = DispatchQueue(label: "DotWorker.notify-waiter", qos: .utility)
+    let q = DispatchQueue(label: "DotCrew.notify-waiter", qos: .utility)
     observer = DotQueueObserver(queue: q) { [weak self] in
       self?.semaphore.signal()
     }
@@ -131,7 +131,7 @@ public final class QueueStore {
     try execLocked("PRAGMA user_version = 1;")
   }
 
-  public convenience init(paths: DotWorkerPaths = .current) throws {
+  public convenience init(paths: DotCrewPaths = .current) throws {
     try self.init(at: paths.queueSQLite)
   }
 
@@ -713,6 +713,34 @@ public final class QueueStore {
       let rows = try queryLocked(
         "SELECT * FROM jobs WHERE state = 'queued' ORDER BY created ASC, rowid ASC"
       )
+      return try rows.map(parseJob)
+    }
+  }
+
+  /// Returns jobs ordered chronologically by `created` for live AutoLoop cadence computation.
+  /// When `sinceDays > 0`, includes jobs created or updated within the last `sinceDays` days.
+  /// When `sinceDays <= 0`, returns all jobs in chronological order.
+  public func cadenceJobs(
+    sinceDays: Int = 30,
+    now: Double = Date().timeIntervalSince1970
+  ) throws -> [JobRecord] {
+    try withLock {
+      let rows: [[String: Any]]
+      if sinceDays > 0 {
+        let cutoff = now - Double(sinceDays) * 86400.0
+        rows = try queryLocked(
+          """
+          SELECT * FROM jobs
+          WHERE created >= ? OR changed >= ?
+          ORDER BY created ASC, rowid ASC
+          """,
+          [.double(cutoff), .double(cutoff)]
+        )
+      } else {
+        rows = try queryLocked(
+          "SELECT * FROM jobs ORDER BY created ASC, rowid ASC"
+        )
+      }
       return try rows.map(parseJob)
     }
   }

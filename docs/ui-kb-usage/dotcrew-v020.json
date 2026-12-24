@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "iteration": "dotcrew-v020",
+  "scope": "DotCrew.app v0.2.0 SEP-1865 MCP App (ui://dotcrew/panel.html) 与菜单栏 WKWebView 节奏复盘观测台",
+  "problem_evidence": [
+    "DotCrew v0.1 仅输出纯 JSON 文本回执，缺少多项目跨天持续时间轴（Panel A）、24 小时轮次时钟点阵（Panel B）与 Booktabs 节奏对照表（Panel C）的统一可视化。",
+    "Antigravity 侧栏（aux_pane）、全局边栏（global）、会话内联卡片与 macOS 原生菜单栏 WKWebView 需要共用一份零外部依赖、严格遵循默认 CSP（default-src 'none'）的嵌入式界面，并提供只读补取与二次确认取消的安全交互。"
+  ],
+  "components": [
+    {
+      "library": "Project",
+      "component": "AUTOLOOP · CADENCE AUDIT 编辑式纸面版式与 A/B/C/D 结构",
+      "source": "evidence/report.json, index.html",
+      "version": "0.2.0",
+      "mode": "adapted",
+      "mechanism": "以暖纸浅色（#FAF8F4）与高对比暖炭深色（#141312）双主题呈现多任务时间轴、24h 像素对齐 SVG 时钟点阵、Booktabs 三线表及可折叠实时队列区，禁用深绿/军绿色，采用陶土红、岩青与暖石色系。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "严格忠实用户确立的编辑式纸面视觉基准，并在 320px 至 1440px 视口与严苛 CSP 下零外部脚本独立运行。"
+    },
+    {
+      "library": "Other",
+      "component": "UI-KB 极简无框工作流与 L3 门禁标准",
+      "source": "references/design-workflow.md",
+      "version": "1.5",
+      "mode": "reference",
+      "mechanism": "全部按钮与标签默认及悬停去描边、去阴影、去装饰渐变，以轻量底色与底部下划线标识选中态，保留清晰 :focus-visible 键盘焦点环、prefers-reduced-motion 与 forced-colors 支持。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "在无第三方运行库条件下满足高信息密度工作台的极简无框与无障碍要求。"
+    },
+    {
+      "library": "Other",
+      "component": "SEP-1865 MCP App JSON-RPC postMessage 协议桥与独立预览双模架构",
+      "source": "plugins/dotcrew-app/Sources/DotCrewCore/Contracts.swift",
+      "version": "2026-01-26",
+      "mode": "adapted",
+      "mechanism": "iframe 内自动完成 ui/initialize、ui/notifications/initialized、ui/notifications/size-changed、host-context-changed 主题与样式变量同步、tool-result 渲染及 app-only 工具 dotcrew_ui_action 调用；独立 WKWebView/静态导出模式由 window.__DOTCREW_INITIAL_DATA__ 即时渲染且零控制台报错。",
+      "implementation": [
+        "plugins/dotcrew-app/Sources/DotCrewCore/MCPAppUI.swift"
+      ],
+      "reason": "确保单份零外链 HTML 同时服务 Antigravity MCP App 与 macOS 原生菜单栏观测台。"
+    },
+    {
+      "library": "BoardUI",
+      "component": "React/Tailwind 仪表盘卡片与图表组件",
+      "source": "boardui-components",
+      "version": null,
+      "mode": "considered_rejected",
+      "mechanism": "多卡片网格与 React 状态化表格组件。",
+      "implementation": [],
+      "reason": "DotCrew.app 为零前端构建依赖的 Swift 原生包且运行于严格 default-src 'none' 沙箱，引入外部前端打包链和卡片嵌套框会违背编辑式纸面版式与单文件嵌入约束。"
+    }
+  ],
+  "aesthetic_review": [
+    {
+      "dimension": "任务效率",
+      "before": null,
+      "after": 2,
+      "evidence": "顶部状态条一目了然呈现运行/排队/待核计数、窗口/草稿/额度/模型锁提示与数据源切换；待核对任务提供一键只读补取，运行中任务取消采用内联二次确认与 Escape 退出。"
+    },
+    {
+      "dimension": "信息层次",
+      "before": null,
+      "after": 2,
+      "evidence": "1440x900 首屏完整呈现报头、状态条、A 多任务持续时间轴与 B AAAI 100 轮时钟点阵及汇总条；420x900 侧栏忠实还原参考图纵向阅读顺序。"
+    },
+    {
+      "dimension": "排版与密度",
+      "before": null,
+      "after": 2,
+      "evidence": "全量数字采用 tabular-nums，420px 下全部 6 个项目名无截断，Booktabs 三线表在 340px 以下自动容器查询堆叠，320x568 无横向溢出。"
+    },
+    {
+      "dimension": "视觉系统",
+      "before": null,
+      "after": 2,
+      "evidence": "实图核验 420x900 与 1440x900 浅/深双主题，全 DOM 与 SVG 计算色值扫描确认零深绿/军绿色，无框无阴影无渐变。"
+    },
+    {
+      "dimension": "交互反馈",
+      "before": null,
+      "after": 2,
+      "evidence": "Playwright 实测项目点阵标签切换（AAAI 100轮 -> Spider 48轮）、数据源切换空态、深浅主题切换、二次确认取消与 SEP-1865 iframe postMessage 握手及 tools/call 全通过。"
+    },
+    {
+      "dimension": "动态与性能",
+      "before": null,
+      "after": 2,
+      "evidence": "无常驻 RAF 或伪状态动画，SVG 点阵随 ResizeObserver 同步重绘像素对齐，支持 prefers-reduced-motion: reduce。"
+    },
+    {
+      "dimension": "可访问性与响应式",
+      "before": null,
+      "after": 2,
+      "evidence": "覆盖语义地标、tab/tabpanel 方向键漫游、heading 内嵌 disclosure 按钮、SVG title/aria-label、forced-colors 适配及 5 个视口 Tab 焦点环实测；未测 VoiceOver 实机朗读。"
+    },
+    {
+      "dimension": "事实与专业性",
+      "before": null,
+      "after": 2,
+      "evidence": "直接对接 CadenceAuditEngine 真实计算结果（AAAI 100 轮 / 32 夜 / 68 日 / 连续 7 天 12 轮，Spider 48 轮 / 36h 28m / +1587 卡），0 实时任务时诚实展示空态。"
+    }
+  ],
+  "verification": [
+    {
+      "check": "swift build --target DotCrewCore -Xswiftc -warnings-as-errors",
+      "status": "PASS",
+      "evidence": "9 个 DotCrewCore Swift 源文件（含 Contracts.swift、CadenceAuditEngine.swift、MCPAppUI.swift、MCPServer.swift）0 错误 0 警告编译通过。"
+    },
+    {
+      "check": "ui-kb audit --url --viewports 1440x900,768x900,420x900,390x844,320x568 --strict",
+      "status": "PASS",
+      "evidence": "report 快照与 live 队列两份真实渲染预览在全部 5 个视口（含 420x900 aux_pane 与 320x568）均 0 hard failures、0 warnings，exit 0。"
+    },
+    {
+      "check": "Playwright 实图核验 + 零绿红线扫描 + SEP-1865 iframe 闭环测试",
+      "status": "PASS",
+      "evidence": "逐张人工核验 420x900（浅/深/Spider）、1440x900（浅/深）与 320x568 实图；全节点计算色值确认零深绿/军绿；沙箱 iframe 实测完成 ui/initialize -> initialized -> size-changed -> tool-result -> dotcrew_ui_action 调用闭环。"
+    }
+  ],
+  "limitations": [
+    "尚未执行 VoiceOver 读屏器实机朗读测试；Antigravity 真实宿主侧栏与 macOS DotCrew.app WKWebView 打包实机验收由后续 dot-verifier 与 dotcrew-ui-qa 接力完成。"
+  ]
+}

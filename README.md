@@ -37,7 +37,7 @@ DotCrew
 │   └── 其他智能体适配
 ├── Plugins        插件生态
 │   ├── Spider      小蜘蛛知识地图（独立仓库 Harzva/spidermap；轻量版内置 plugins/spider/）
-│   └── Dot Wrapper macOS 原生 Swift AX MCP 桥（仅限 macOS 14+，内置 plugins/dot-wrapper/，让外部 Agent 反向调用 Dot）
+│   └── DotCrew.app macOS 14+ 原生菜单栏总控台 + AutoLoop 节奏复盘 + 反向 MCP App（内置 plugins/dotcrew-app/）
 ├── Scenarios      12 个可复用场景库
 ├── Handoff        跨账号交接
 ├── Observatory    可视化观测
@@ -64,6 +64,38 @@ Dot 自身执行    CodeBuddy        Codex         本地工具
            Dot 汇总、复查、交付
 ```
 
+## DotCrew.app（仅限 macOS 14+）：原生菜单栏总控台、AutoLoop 节奏复盘与反向 MCP App
+
+> **平台说明**：`DotCrew.app` 仅限 **macOS 14.0+**（Universal 2：Apple Silicon + Intel）与官方 macOS `ChatGPT.app`；DotCrew 网页指令页、12 个场景库与 Python 离线规划工具依然跨平台、零依赖。仓库仅保存纯净 Swift 源码，零二进制入库，Universal 2 `.app` 由 GitHub Actions 自动编译并发布至 [GitHub Releases](https://github.com/Harzva/dot-autoloop/releases)。
+
+```text
+Antigravity (SEP-1865 MCP App 活面板) / Codex / Claude Code / 其他账号脚本
+        ▲  │
+        │  │  stdio MCP（11+ 工具 + ui://dotcrew/panel.html）/ CLI / 0-Token watch
+        │  ▼
+  DotCrew.app（macOS 14+ 原生菜单栏总控台 · Swift AX 引擎 · SQLite WAL · Cadence 复盘）
+        ▲  │  ├─ 菜单栏常驻状态 + Observatory WKWebView 实时观测台
+        │  │  └─ HitTest → AXWebArea 穿透（后台无感、不抢焦点、不删草稿）
+        │  ▼
+  ChatGPT.app（Dot / ChatGPT 模式） ◄──► DotCrew AutoLoop（持续推进与跨账号接力）
+```
+
+1. **反向 MCP 引擎与 0-Token 守望（Reverse MCP）**：原生 Swift AX 穿透官方 `ChatGPT.app`，配 SQLite WAL 队列与 Commit-Point `unconfirmed` 防重发铁律（只读 `recover_answer` 补取，绝不重发）、中英文额度墙 / 模型锁 / 降级识别（`升级订阅以继续` / `你的使用额度已用尽` / `MODEL_DOWNGRADED`），并用 0-Token 本地 `watch` 打通跨账号事件回传。
+2. **AutoLoop 节奏复盘（Cadence Audit · A / B / C 三联视图）**：原生 Swift 引擎融合本机实时队列、`evidence/report.json` 与 `plan.local.json`（真实标注数据来源，绝不伪造实时数据），输出 **A · 多任务持续时间轴**（含跨账号接力虚线）、**B · 24h × 天数轮次时钟点阵**（深夜 `0–7h` vs 日间 `7–24h` 与零漏班统计）及 **C · Booktabs 三线节奏对照表**。
+3. **原生菜单栏总控台（Menu-Bar App）**：标准 `DotCrew.app`（`LSUIElement` 后台常驻菜单栏），实时展示就绪 / 运行中 / 草稿阻塞 / 窗口最小化 / 额度耗尽状态，一键打开内置 **Cadence Observatory**（纸面编辑风 `WKWebView`，明暗自适应）、设置窗口与派单暂停/恢复。
+4. **Antigravity SEP-1865 MCP App 活面板 + Codex JSON 优雅模式**：同时宣告 `resources`（`ui://dotcrew/panel.html`，`text/html;profile=mcp-app`）与 `tools`（含侧栏 `aux_pane` / 全局入口 `open_dotcrew_panel`、`cadence_audit` 与应用内交互 `dotcrew_ui_action`）；在 Antigravity 内直接渲染可交互活面板，在 Codex / Claude Code 等宿主内自动优雅返回完整结构化 JSON。
+
+**三步上手**（完整说明与 MCP 工具表见 [plugins/dotcrew-app/README.md](plugins/dotcrew-app/README.md) · Agent 协作规范见 [SKILL.md](plugins/dotcrew-app/SKILL.md)）：
+
+```sh
+# 1. 从 GitHub Releases 下载 DotCrew-<tag>-macos.zip 拖入 /Applications/DotCrew.app，或本地源码构建：
+bash plugins/dotcrew-app/scripts/build-app.sh --universal --ad-hoc --out /Applications --scratch-path /tmp/dotcrew-build
+# 2. 一行接入 Antigravity / Codex / Claude Code（也可执行 dotcrew connect <agy|codex|claude|cursor>）：
+agy mcp add dotcrew /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp
+codex mcp add dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp
+claude mcp add --transport stdio dotcrew -- /Applications/DotCrew.app/Contents/MacOS/DotCrew mcp
+```
+
 ## 先挑一件小事交给 Dot
 
 想找一份素材，却忘记藏在哪一层？试试 [Spider 小蜘蛛](https://harzva.github.io/dot-autoloop/scenes.html#spider)。指定一个项目，让 Dot 只看两层文件夹，画出目录树，把没查过的分支留给下一轮。
@@ -81,7 +113,7 @@ Dot 自身执行    CodeBuddy        Codex         本地工具
 
 - **自己做一个场景。** 点[自建场景](https://harzva.github.io/dot-autoloop/scenes.html#create)，填四项就能下载并分享模板。也可以把现有场景改成自己的。[看贡献指南](scenes/README.md)
 - **想看自己的目录树。** 小蜘蛛已独立开源在 [Harzva/spidermap](https://github.com/Harzva/spidermap)（多目录分批建图 + 轨迹验真，不含私人目录数据）；本仓库 [plugins/spider](plugins/spider/README.md) 仍保留单文件轻量版供离线快照试用，直接复制指令不需要装 Python。
-- **想让 Codex / Antigravity / Claude Code 反向调用 Dot（仅限 macOS 14+）。** 使用内置插件 [Dot Wrapper](plugins/dot-wrapper/README.md)（原生 Swift AX 引擎 + SQLite WAL 队列 + 零 Token `watch` + stdio MCP）：把 macOS `ChatGPT.app`（Dot / ChatGPT 模式）封装成标准 MCP 子智能体，支持 Commit-Point `unconfirmed` 绝不重发、额度墙与模型锁识别（`升级订阅以继续` / `你的使用额度已用尽` / `MODEL_DOWNGRADED`），并打通跨账号独立任务的反向事件汇报。仓库仅包含纯净源码，预编译二进制由 GitHub Actions macOS workflow 自动构建并发布至 [GitHub Releases](https://github.com/Harzva/dot-autoloop/releases)（本地也可运行 `bash plugins/dot-wrapper/scripts/build.sh` 编译）。
+- **想在 macOS 上用菜单栏总控台、AutoLoop 节奏复盘并让外部 Agent 反向调用 Dot（仅限 macOS 14+）。** 使用内置原生应用 [DotCrew.app](plugins/dotcrew-app/README.md)（菜单栏 Observatory + AutoLoop Cadence Audit + 反向 Swift AX MCP + SEP-1865 活面板），详情见上方「DotCrew.app」章节与 [GitHub Releases](https://github.com/Harzva/dot-autoloop/releases)。
 
 ## 真实项目实录
 
@@ -140,7 +172,7 @@ PaperFigure 的聊天记录提到 GPT-6.3 Astra 与 GPT-6.2-Astra。音频库另
 
 ![Otis 账号活动页：已完成列表显示 Spider · Astra 6.2 AutoLoop 与 PaperFigure · AutoLoop 均通过独立复核](docs/screens/otis-activity.png)
 
-3. **默认开启事件触发汇报（停用固定分钟定时轮询）**：12 月 24 日 11:36 实测，已让 Dot 停掉每 15 分钟检查日志的定时轮询，改用任务回传事件触发汇报——只要有阶段推进、完成、验收失败或关键阻塞就立即汇报，不等固定时间。**当前唯一边界**：其他账号独立运行的本机任务目前尚未原生接入 Dot 事件通知（macOS 14+ 用户可通过内置插件 [Dot Wrapper](plugins/dot-wrapper/README.md) 反向桥接回 Dot）。本仓库的指令页、`scenes.html`、`SKILL.md` 与 `docs/prompts.md` 已全部将**事件触发汇报**设为默认开启。
+3. **默认开启事件触发汇报（停用固定分钟定时轮询）**：12 月 24 日 11:36 实测，已让 Dot 停掉每 15 分钟检查日志的定时轮询，改用任务回传事件触发汇报——只要有阶段推进、完成、验收失败或关键阻塞就立即汇报，不等固定时间。**当前唯一边界**：其他账号独立运行的本机任务目前尚未原生接入 Dot 事件通知（macOS 14+ 用户可通过内置原生应用 [DotCrew.app](plugins/dotcrew-app/README.md) 反向桥接回 Dot）。本仓库的指令页、`scenes.html`、`SKILL.md` 与 `docs/prompts.md` 已全部将**事件触发汇报**设为默认开启。
 
 ![Dot 实测：停掉 15 分钟定时轮询，改用任务回传事件触发汇报并说明跨账号边界](docs/screens/dot-event-driven.jpg)
 

@@ -40,6 +40,6 @@ python3 -B dotloop.py next plan.local.json --json > progress.local.json
 
 运行单元测试可用 `python3 -B -m unittest discover -s tests`。
 
-## 可选原生 MCP 插件：Dot Wrapper（仅限 macOS 14+）
+## 可选原生菜单栏应用与反向 MCP 引擎：DotCrew.app（仅限 macOS 14+）
 
-如需从 Antigravity、Codex 或 Claude Code 反向通过 MCP 调用本机 macOS `ChatGPT.app`（Dot / ChatGPT 模式），可使用仓库内置的原生 Swift 插件 [Dot Wrapper](../plugins/dot-wrapper/README.md)（配套 Agent 规范见 [SKILL.md](../plugins/dot-wrapper/SKILL.md)）。仓库仅维护 Swift 源码与构建脚本，预编译二进制由 GitHub Actions 自动发布至 Releases。
+如需在 macOS 14+ 上运行原生菜单栏总控台、生成 **AutoLoop 节奏复盘（Cadence Audit · A / B / C 三联视图）**（如 `dotcrew cadence --report evidence/report.json --export-html /tmp/dotcrew-panel.html`），或从 Antigravity（支持 SEP-1865 MCP App 活面板 `ui://dotcrew/panel.html`）、Codex 与 Claude Code 反向通过 MCP 调用本机 `ChatGPT.app`（Dot / ChatGPT 模式），可使用仓库内置的原生 Swift 应用 [DotCrew.app](../plugins/dotcrew-app/README.md)（配套 Agent 规范见 [SKILL.md](../plugins/dotcrew-app/SKILL.md)）。仓库仅维护纯净 Swift 源码与构建脚本（零二进制入库），Universal 2 预编译包 `DotCrew-<tag>-macos.zip` 与 `SHA256SUMS.txt` 由 GitHub Actions 自动构建并发布至 [Releases](https://github.com/Harzva/dot-autoloop/releases)。
