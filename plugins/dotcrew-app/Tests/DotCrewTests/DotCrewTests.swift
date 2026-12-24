@@ -3346,4 +3346,20 @@ final class DotCrewTests: XCTestCase {
     XCTAssertEqual(followupARecord.targetProfile, "prof-otis")
     XCTAssertEqual(followupARecord.targetAlias, "otis")
   }
+
+  // MARK: - 18. Round 5: Inline Card Bot Studio Live Progress Contract
+
+  func testInlineCardBotStudioLiveProgressContract() {
+    let html = MCPAppUI.renderInlineCardHTML()
+    XCTAssertTrue(html.contains(".progress-ring"))
+    XCTAssertTrue(html.contains(".header-progress"))
+    XCTAssertTrue(html.contains(".stepper"))
+    XCTAssertTrue(html.contains(".dot-matrix"))
+    XCTAssertTrue(html.contains("prefers-reduced-motion"))
+    XCTAssertTrue(html.contains("forced-colors: active"))
+    XCTAssertTrue(html.contains("POLL_INTERVAL_MS = 1200"))
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("linear-gradient"))
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("radial-gradient"))
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("conic-gradient"))
+  }
 }

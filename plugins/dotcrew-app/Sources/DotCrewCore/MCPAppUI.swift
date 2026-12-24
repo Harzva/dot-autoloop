@@ -4017,6 +4017,22 @@ button:disabled {
     background: var(--accent);
     opacity: 0.45;
   }
+  .progress-ring.active::before {
+    transform: rotate(45deg);
+  }
+  .progress-ring.active::after,
+  .header-progress.is-active .header-progress-fill::after,
+  .step-item.current .step-dot::before {
+    display: none;
+  }
+  .header-progress.is-indeterminate .header-progress-fill {
+    width: 42% !important;
+    transform: none;
+  }
+  .dot-matrix.is-active .dot-cell {
+    opacity: 0.72;
+    transform: none;
+  }
 }
 
 /* Header */
@@ -4075,6 +4091,383 @@ button:disabled {
 .status-dot[data-tone="ready"] { background: var(--ok-fg); }
 .status-dot[data-tone="warn"] { background: var(--warn-fg); }
 .status-dot[data-tone="error"] { background: var(--danger-fg); }
+
+/* Animated Progress Ring (Bot Studio style, flat solid strokes, zero DOM border) */
+.progress-ring {
+  position: relative;
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: transparent;
+  border-radius: 50%;
+}
+
+.progress-ring.active {
+  animation: ring-breathe 1.8s ease-in-out infinite;
+}
+
+.progress-ring.active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  border-radius: 50%;
+  animation: ring-spin 1.15s linear infinite;
+}
+
+.progress-ring.active::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid var(--accent-soft);
+  border-radius: 50%;
+  animation: ring-halo 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.progress-ring.complete::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--ok-fg);
+  border-radius: 50%;
+}
+
+.progress-ring.complete::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 4.5px;
+  width: 5.5px;
+  height: 9.5px;
+  border: solid var(--ok-fg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.progress-ring.review::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--warn-fg);
+  background: var(--warn-bg);
+  border-radius: 50%;
+}
+
+.progress-ring.review::after {
+  content: "!";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--warn-fg);
+}
+
+.progress-ring.error::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--danger-fg);
+  background: var(--danger-bg);
+  border-radius: 50%;
+}
+
+.progress-ring.error::after {
+  content: "×";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--danger-fg);
+}
+
+@keyframes ring-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes ring-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+
+@keyframes ring-halo {
+  0%, 100% { opacity: 0.45; transform: scale(0.94); }
+  50% { opacity: 0.9; transform: scale(1.1); }
+}
+
+/* Staged Header Progress Bar (flat solid fills) */
+.header-progress {
+  position: relative;
+  height: 3px;
+  width: 100%;
+  overflow: hidden;
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.header-progress-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  width: 0%;
+  border-radius: 0 999px 999px 0;
+  background: var(--accent);
+  overflow: hidden;
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+}
+
+.header-progress.is-active .header-progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 28%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  animation: header-shimmer 1.5s ease-in-out infinite;
+}
+
+.header-progress.is-indeterminate .header-progress-fill {
+  width: 36% !important;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: header-sweep 1.8s ease-in-out infinite;
+}
+
+.header-progress.is-complete .header-progress-fill {
+  background: var(--ok-fg);
+  border-radius: 0;
+}
+
+.header-progress.is-warn .header-progress-fill {
+  background: var(--warn-fg);
+}
+
+.header-progress.is-danger .header-progress-fill {
+  background: var(--danger-fg);
+  border-radius: 0;
+}
+
+@keyframes header-sweep {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(300%); }
+}
+
+@keyframes header-shimmer {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(420%); }
+}
+
+/* 3-Step Horizontal Stepper (flexbox — lines strictly between labels & dots) */
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 3px;
+}
+
+.stepper[hidden] {
+  display: none;
+}
+
+.step-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.step-item:not(:last-child) {
+  flex: 1 1 auto;
+}
+
+.step-item:not(:last-child)::after {
+  content: "";
+  flex: 1 1 14px;
+  min-width: 10px;
+  height: 1px;
+  margin-left: 2px;
+  background: var(--border-strong);
+}
+
+.step-item.done:not(:last-child)::after {
+  background: var(--ok-fg);
+  opacity: 0.72;
+}
+
+.step-dot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-surface-alt);
+  flex: 0 0 auto;
+}
+
+.step-dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  pointer-events: none;
+}
+
+.step-item.done,
+.step-item.current {
+  color: var(--ink-body);
+}
+
+.step-item.current {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.step-item.done .step-dot {
+  background: var(--ok-fg);
+}
+
+.step-item.done .step-dot::before {
+  display: none;
+}
+
+.step-item.done .step-dot::after {
+  content: "";
+  position: absolute;
+  left: 5.5px;
+  top: 3px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--bg-surface);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+
+.step-item.current .step-dot {
+  background: var(--accent);
+}
+
+.step-item.current .step-dot::before {
+  inset: -4px;
+  border: 1.5px solid var(--accent-soft);
+  animation: ring-halo 1.8s ease-in-out infinite;
+}
+
+.step-item.is-warn {
+  color: var(--warn-fg);
+  font-weight: 600;
+}
+
+.step-item.is-warn .step-dot {
+  background: var(--warn-fg);
+}
+
+.step-item.is-warn .step-dot::before {
+  display: none;
+}
+
+.step-item.is-warn .step-dot::after {
+  content: "!";
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--bg-surface);
+}
+
+.step-item.is-error {
+  color: var(--danger-fg);
+  font-weight: 600;
+}
+
+.step-item.is-error .step-dot {
+  background: var(--danger-fg);
+}
+
+.step-item.is-error .step-dot::before {
+  display: none;
+}
+
+.step-item.is-error .step-dot::after {
+  content: "×";
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--bg-surface);
+}
+
+.step-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Inline 3-dot staggered pulse */
+.dot-matrix {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  vertical-align: middle;
+}
+
+.dot-cell {
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+.dot-matrix.is-active .dot-cell {
+  animation: dot-matrix-pulse 1.3s ease-in-out infinite;
+}
+
+.dot-matrix.is-active .dot-cell:nth-child(2) {
+  animation-delay: 180ms;
+}
+
+.dot-matrix.is-active .dot-cell:nth-child(3) {
+  animation-delay: 360ms;
+}
+
+@keyframes dot-matrix-pulse {
+  0%, 100% { opacity: 0.3; transform: scale(0.82); }
+  45% { opacity: 1; transform: scale(1.1); }
+}
+
+.prog-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.loading-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 
 .card-title {
   margin: 0;
@@ -4651,6 +5044,27 @@ button:disabled {
   .pill-quiet::before {
     margin-right: 5px;
   }
+  .stepper {
+    gap: 5px;
+  }
+  .step-item {
+    gap: 4px;
+    font-size: 10.5px;
+  }
+  .step-item:not(:last-child)::after {
+    min-width: 6px;
+    margin-left: 1px;
+  }
+  .step-dot {
+    width: 14px;
+    height: 14px;
+  }
+  .step-item.done .step-dot::after {
+    left: 5px;
+    top: 2.5px;
+    width: 3.5px;
+    height: 6.5px;
+  }
   .health-grid {
     grid-template-columns: 1fr;
   }
@@ -4673,7 +5087,11 @@ button:disabled {
   .card {
     border-color: CanvasText;
   }
-  .status-dot {
+  .status-dot,
+  .progress-ring,
+  .header-progress,
+  .step-dot,
+  .dot-cell {
     forced-color-adjust: none;
   }
   .card-stream-bar {
@@ -4692,6 +5110,7 @@ button:disabled {
     <div class="head-left">
       <span class="brand-mark">
         <span class="status-dot" id="card-dot" data-tone="neutral" aria-hidden="true"></span>
+        <span class="progress-ring" id="card-ring" hidden aria-hidden="true"></span>
         <h1 class="card-title" id="card-title">DotCrew Subagent</h1>
       </span>
       <span class="pill pill-quiet" id="card-mode-pill" hidden></span>
@@ -4704,8 +5123,12 @@ button:disabled {
       <button type="button" class="theme-btn" id="btn-card-theme" aria-label="切换浅色或深色主题">深色</button>
     </div>
   </header>
+  <div class="header-progress" id="card-header-progress" hidden aria-hidden="true">
+    <span class="header-progress-fill" id="card-header-progress-fill"></span>
+  </div>
 
   <div class="card-inner">
+    <div class="stepper" id="card-stepper" hidden role="list" aria-label="执行阶段"></div>
     <div class="meta-strip tabular" id="card-meta" hidden></div>
     <div class="strip" id="card-progress" hidden></div>
     <div class="strip" id="card-notice" hidden></div>
@@ -4730,7 +5153,7 @@ button:disabled {
   'use strict';
 
   const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.4';
-  const POLL_INTERVAL_MS = 2500;
+  const POLL_INTERVAL_MS = 1200;
   const COLLAPSE_CHAR_THRESHOLD = 260;
   const COLLAPSE_LINE_THRESHOLD = 6;
 
@@ -5138,7 +5561,7 @@ button:disabled {
           state.busyOp = null;
           state.lastSyncedLabel = formatSyncTime(new Date());
           render();
-          showBanner('静态预览模式：真实会话中将按 2.5s 自动轮询最新进度。');
+          showBanner('静态预览模式：真实会话中将按 1.2s 自动轮询最新进度。');
         }, 260);
       }
       return;
@@ -5505,10 +5928,115 @@ button:disabled {
     return null;
   }
 
+  function createDotMatrix(active) {
+    return el('span', { class: active ? 'dot-matrix is-active' : 'dot-matrix', 'aria-hidden': 'true' }, [
+      el('span', { class: 'dot-cell' }),
+      el('span', { class: 'dot-cell' }),
+      el('span', { class: 'dot-cell' })
+    ]);
+  }
+
+  function applyRingState(dot, ring, mode) {
+    if (!ring) return;
+    if (!mode) {
+      ring.hidden = true;
+      ring.className = 'progress-ring';
+      dot.hidden = false;
+      return;
+    }
+    dot.hidden = true;
+    ring.hidden = false;
+    ring.className = `progress-ring ${mode}`;
+  }
+
+  function applyHeaderProgress(track, fill, mode, pct) {
+    if (!track || !fill) return;
+    if (!mode) {
+      track.hidden = true;
+      track.className = 'header-progress';
+      fill.style.width = '0%';
+      return;
+    }
+    track.hidden = false;
+    track.className = `header-progress ${mode}`;
+    if (mode !== 'is-indeterminate') {
+      const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+      fill.style.width = `${clamped}%`;
+    }
+  }
+
+  function computeJobProgress(job) {
+    const st = (job && job.state) || 'queued';
+    const hasStreaming = Boolean(
+      (job && typeof job.partial_answer === 'string' && job.partial_answer.trim().length > 0)
+      || ((Number(job && job.bubble_count) || 0) > 0)
+    );
+    if (st === 'queued') return { mode: 'is-active', pct: 18, ring: 'active' };
+    if (st === 'starting') return { mode: 'is-active', pct: 32, ring: 'active' };
+    if (st === 'sending') return { mode: 'is-active', pct: 48, ring: 'active' };
+    if (st === 'running') return { mode: 'is-active', pct: hasStreaming ? 84 : 66, ring: 'active' };
+    if (st === 'done') return { mode: 'is-complete', pct: 100, ring: 'complete' };
+    if (st === 'unconfirmed') return { mode: 'is-warn', pct: 88, ring: 'review' };
+    if (st === 'error' || st === 'canceled') return { mode: 'is-danger', pct: 100, ring: 'error' };
+    return { mode: 'is-active', pct: 18, ring: 'active' };
+  }
+
+  function renderStepper(container, job) {
+    if (!container) return;
+    const st = (job && job.state) || 'queued';
+    const step2Label = (job && job.mode === 'chatgpt') ? '模型生成中' : 'Dot 生成中';
+    let s1 = 'pending', s2 = 'pending', s3 = 'pending', s3Label = '结果就绪';
+    if (st === 'queued' || st === 'starting' || st === 'sending') {
+      s1 = 'current';
+    } else if (st === 'running') {
+      s1 = 'done';
+      s2 = 'current';
+    } else if (st === 'done') {
+      s1 = 'done';
+      s2 = 'done';
+      s3 = 'done';
+    } else if (st === 'unconfirmed') {
+      s1 = 'done';
+      s2 = 'is-warn';
+      s3 = 'is-warn';
+      s3Label = '待核对';
+    } else if (st === 'error') {
+      s1 = 'done';
+      s2 = 'is-error';
+      s3 = 'is-error';
+      s3Label = '执行失败';
+    } else if (st === 'canceled') {
+      s1 = 'done';
+      s2 = 'is-error';
+      s3 = 'is-error';
+      s3Label = '已取消';
+    }
+    const items = [
+      { label: '送达 ChatGPT', cls: s1 },
+      { label: step2Label, cls: s2 },
+      { label: s3Label, cls: s3 }
+    ];
+    container.textContent = '';
+    items.forEach((it) => {
+      container.appendChild(el('div', {
+        class: it.cls ? `step-item ${it.cls}` : 'step-item',
+        role: 'listitem'
+      }, [
+        el('span', { class: 'step-dot', 'aria-hidden': 'true' }),
+        el('span', { class: 'step-label', text: it.label })
+      ]));
+    });
+    container.hidden = false;
+  }
+
   // --- Main Render ---
   function render() {
     const streamBar = document.getElementById('card-stream-bar');
     const dot = document.getElementById('card-dot');
+    const ring = document.getElementById('card-ring');
+    const hProg = document.getElementById('card-header-progress');
+    const hProgFill = document.getElementById('card-header-progress-fill');
+    const stepper = document.getElementById('card-stepper');
     const modePill = document.getElementById('card-mode-pill');
     const pinPill = document.getElementById('card-pin-pill');
     const downPill = document.getElementById('card-downgrade-pill');
@@ -5521,10 +6049,15 @@ button:disabled {
     const actionsLeft = document.getElementById('card-actions-left');
 
     if (streamBar) {
-      const showStream = state.kind === 'loading' || (state.kind === 'job' && state.job && isActiveState(state.job.state));
-      streamBar.hidden = !showStream;
+      streamBar.hidden = state.kind !== 'loading';
     }
 
+    applyRingState(dot, ring, null);
+    applyHeaderProgress(hProg, hProgFill, null, 0);
+    if (stepper) {
+      stepper.hidden = true;
+      stepper.textContent = '';
+    }
     modePill.hidden = true;
     pinPill.hidden = true;
     downPill.hidden = true;
@@ -5542,9 +6075,16 @@ button:disabled {
 
     if (state.kind === 'loading') {
       dot.setAttribute('data-tone', 'active');
+      applyRingState(dot, ring, 'active');
+      applyHeaderProgress(hProg, hProgFill, 'is-indeterminate', 36);
       statePill.textContent = '执行中';
       statePill.setAttribute('data-tone', 'active');
-      bodyEl.appendChild(el('div', { class: 'answer-empty', text: state.loadingHint }));
+      bodyEl.appendChild(el('div', { class: 'answer-empty' }, [
+        el('span', { class: 'loading-row' }, [
+          createDotMatrix(true),
+          el('span', { text: state.loadingHint })
+        ])
+      ]));
       scheduleReportSize();
       return;
     }
@@ -5552,6 +6092,8 @@ button:disabled {
     if (state.kind === 'error') {
       const err = state.errorInfo || {};
       dot.setAttribute('data-tone', 'error');
+      applyRingState(dot, ring, 'error');
+      applyHeaderProgress(hProg, hProgFill, 'is-danger', 100);
       statePill.textContent = '调用失败';
       statePill.setAttribute('data-tone', 'error');
       noticeStrip.textContent = err.error_message || err.error_code || '执行失败，请检查本机 DotCrew 服务状态。';
@@ -5580,6 +6122,10 @@ button:disabled {
     }
 
     if (state.kind === 'job' && state.job) {
+      const prog = computeJobProgress(state.job);
+      applyRingState(dot, ring, prog.ring);
+      applyHeaderProgress(hProg, hProgFill, prog.mode, prog.pct);
+      renderStepper(stepper, state.job);
       renderJobCard(state.job, {
         dot, modePill, pinPill, downPill, statePill, elapsedEl,
         metaStrip, progStrip, noticeStrip, bodyEl, actionsLeft
@@ -5661,21 +6207,47 @@ button:disabled {
       ui.metaStrip.hidden = false;
     }
 
-    // Active progress strip (typing / multi-bubble / wait reason)
+    // Active progress strip (stage + live dot-matrix pulse + streaming count)
     if (active) {
-      let progMsg = '后台零 Token 监听执行中，每 2.5s 自动同步进度…';
+      const partialLen = typeof job.partial_answer === 'string' ? job.partial_answer.trim().length : 0;
+      const stageTarget = job.mode === 'chatgpt' ? '模型' : 'Dot';
+      let progMsg = '任务已入队，等待调度执行…';
       let progTone = 'active';
-      if (typing) {
-        progMsg = `Dot 正在继续输入 · 等待 Dot 后台核验补发正文${bubbles > 0 ? `（已收 ${bubbles} 段）` : ''}`;
-      } else if (job.mode === 'dot' && (bubbles > 0 || job.partial_answer)) {
-        progMsg = `已收到前段回应 · 等待 Dot 后台核验补发正文${bubbles > 0 ? `（已收 ${bubbles} 段）` : ''}`;
-      } else if (job.wait_reason) {
+      let showDots = true;
+
+      if (job.wait_reason) {
         progMsg = WAIT_REASON_LABELS[job.wait_reason] || `等待中：${job.wait_reason}`;
         if (job.wait_reason === 'draft_present' || job.wait_reason === 'busy_or_draft' || job.wait_reason === 'paused') {
           progTone = 'warn';
+          showDots = false;
+        }
+      } else if (st === 'starting') {
+        progMsg = '正在准备本机 ChatGPT.app 会话…';
+      } else if (st === 'sending') {
+        progMsg = '正在送达 ChatGPT.app…';
+      } else if (st === 'running') {
+        const countParts = [];
+        if (bubbles > 0) countParts.push(`已收 ${bubbles} 段`);
+        if (partialLen > 0) countParts.push(`约 ${partialLen} 字`);
+        const suffix = countParts.length ? ` · ${countParts.join(' · ')}…` : '…';
+        if (typing) {
+          progMsg = `${stageTarget} 正在继续输入${suffix}`;
+        } else if (bubbles > 0 || partialLen > 0) {
+          progMsg = `正在接收回复${suffix}`;
+        } else {
+          progMsg = `等待 ${stageTarget} 首字回复…`;
         }
       }
-      ui.progStrip.textContent = progMsg;
+
+      ui.progStrip.textContent = '';
+      if (showDots) {
+        ui.progStrip.appendChild(el('span', { class: 'prog-row' }, [
+          createDotMatrix(true),
+          el('span', { text: progMsg })
+        ]));
+      } else {
+        ui.progStrip.textContent = progMsg;
+      }
       ui.progStrip.setAttribute('data-tone', progTone);
       ui.progStrip.hidden = false;
     }
