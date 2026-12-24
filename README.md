@@ -4,6 +4,23 @@
 
 **[浏览 12 个场景](https://harzva.github.io/dot-autoloop/scenes.html) · [打开交互图谱](https://harzva.github.io/dot-autoloop/story.html) · [在线写指令](https://harzva.github.io/dot-autoloop/) · [下载离线 ZIP](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)**
 
+## 给 Agent 的提示词（直接复制发送）
+
+把下面这段直接发给 **Dot**，或任意支持本机目录的 Agent（Codex / Claude Code / Antigravity 等），即可在本机装好并按仓库规范完成离线验收：
+
+```text
+请在我已授权的本机环境安装并试用 Dot AutoLoop（官方仓库：https://github.com/Harzva/dot-autoloop）。
+
+1. 确认存放位置：先核对目标电脑和保存目录；若我未指定目录，只问我要放在哪里。若目标位置已有同名项目，先核对来源与本地改动，不要覆盖；否则把公开仓库克隆或下载到新文件夹 dot-autoloop。
+2. 先读规范与技能：阅读仓库里的 README.md、docs/tools.md 与 .agents/skills/dot-autoloop/SKILL.md，检查脚本用途。仅在项目目录内操作，不改系统设置、不装全局依赖、不申请额外账号权限。
+3. 离线演示验收：打开本地 index.html 或 scenes.html；若本机已有 Python 3.9+，在仓库根目录运行 python3 -B dotloop.py demo 并核对结果。没有 Python 也可以先试用静态页面。若你只能访问网页、无法读写本机，请明确说明“尚未装到本机”，不要假装已安装。
+4. 如实回报并停在演示态：告诉我实际下载的版本、如何再次打开、哪项检查通过、哪项未验证，并推荐一个适合新手的场景。先停在演示状态，不扫描私人目录，不创建定时任务。
+
+之后我交给你真实项目任务时，请按 .agents/skills/dot-autoloop/SKILL.md 持续推进：先只读核对断点再动手；每步按真实回执验收后再进入下一步；如需指定任务执行模型（例如当前账号实测可用的 GPT-6.2-Astra 等），先以真实派单回执验证可用性并由主调度盯住断点、资源门禁与独立复核，失败或额度耗尽时如实汇报、不偷偷换模型；状态不明不重复派发；需要我决策时给出选项并停在安全断点等待确认。
+```
+
+> **使用边界**：只想挑场景或生成指令，直接打开在线[场景库](https://harzva.github.io/dot-autoloop/scenes.html)或[指令页](https://harzva.github.io/dot-autoloop/)即可，无需安装；本机演示仅需 Python 3.9+ 标准库；定时排程仅在你明确指定时间、时区、频率和截止条件后，由 Dot 确认开启。
+
 ## 先挑一件小事交给 Dot
 
 想找一份素材，却忘记藏在哪一层？试试 [Spider 小蜘蛛](https://harzva.github.io/dot-autoloop/scenes.html#spider)。指定一个项目，让 Dot 只看两层文件夹，画出目录树，把没查过的分支留给下一轮。
@@ -20,7 +37,7 @@
 | 团队协作 | [从记录写周报](https://harzva.github.io/dot-autoloop/scenes.html#weekly) | [验收清单复查](https://harzva.github.io/dot-autoloop/scenes.html#review) | [换账号接着做](https://harzva.github.io/dot-autoloop/scenes.html#handoff) |
 
 - **自己做一个场景。** 点[自建场景](https://harzva.github.io/dot-autoloop/scenes.html#create)，填四项就能下载并分享模板。也可以把现有场景改成自己的。[看贡献指南](scenes/README.md)
-- **想看自己的目录树。** [Spider 轻量插件](plugins/spider/README.md)可在本地生成一份可折叠的目录图。直接复制指令不需要装 Python。
+- **想看自己的目录树。** 公开版 [Spider 轻量插件](plugins/spider/README.md)就在本仓库 `plugins/spider/` 目录下（原版多盘小蜘蛛为本机私有项目，未单独开源），可在本地生成可折叠目录图；直接复制指令不需要装 Python。
 
 ## 真实项目实录
 
@@ -47,7 +64,17 @@
 
 ### 模型与 Token
 
-PaperFigure 的聊天记录提到 GPT-6.3 Astra。音频库另有 67 条 CodeBuddy 合成草稿回执，回答模型标识为 `hy4-flash-free`。其他项目的底层模型未确认。[查看模型依据与两组对照](https://harzva.github.io/dot-autoloop/story.html#tokens)
+PaperFigure 的聊天记录提到 GPT-6.3 Astra 与 GPT-6.2-Astra。音频库另有 67 条 CodeBuddy 合成草稿回执，回答模型标识为 `hy4-flash-free`。其他项目的底层模型未确认。[查看模型依据与两组对照](https://harzva.github.io/dot-autoloop/story.html#tokens)
+
+下面两组 `PaperFigure · AutoLoop` 实机对话展示了**任务执行模型核验与分工**（这里指定的是任务执行器，不是切换 Dot 主对话本身的模型）：
+
+1. **派单失败时不偷偷换模型、保住原断点**：询问能否改用 `GPT-6.3-Astra` 后，Dot 先说明无法查询主对话模型版本；收到「原生 `GPT-6.3-Astra` 派单被账号拒绝」与「本机 Codex 账号额度耗尽」的真实回执后，主动撤回此前过早的确认、拒绝私自换模型，将 `F003030` 批次安全停在 `2/3` 断点未重复执行，并给出两个选项由用户确认后继续。
+
+![PaperFigure AutoLoop 实机对话：核验 GPT-6.3-Astra 派单回执、不偷偷换模型，安全停在 F003030 的 2/3 断点并提供续跑选项](docs/screens/dot-model-check.jpg)
+
+2. **在本机 Codex 额度耗尽的情况下，实测调通 `GPT-6.2-Astra` 接力执行与独立复核**：实测当前 Dot 版本中 `GPT-6.2-Astra` 任务派单成功，完成了 PaperFigure 验收文件的独立复核（`10/10` 连线匹配、工程验收通过、文件哈希一致），随后由 `Astra 6.2` 接着处理下一个未验收样本，Dot 负责盯住 AutoLoop 断点、资源门禁和真实验收。（实际可用型号、调用路径与额度上限以账号及当前版本实时回执为准，截图本身不构成官方无限量承诺。）
+
+![PaperFigure AutoLoop 实机对话：GPT-6.2-Astra 实际调用成功并完成独立复核，后续样本交由 Astra 6.2 执行、Dot 负责 AutoLoop 调度与验收](docs/screens/dot-astra-62.png)
 
 把[六项目汇报](evidence/chat.txt)改写成[交接摘要](evidence/short.txt)，首条输入从 406 缩到 185 Token，少读 **54.4%**。论文项目的 100 个检查点全文为 10,902 Token，[交接摘要](evidence/brief.txt)为 182 Token，少读 **98.3%**。摘要省略了细节，后续补读需另计。缺少完整账单，无法推算实际累计节省量。[数据和复算方法](evidence/README.md)
 

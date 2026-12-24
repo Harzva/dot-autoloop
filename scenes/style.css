@@ -87,6 +87,7 @@ li{border-top:1px solid var(--line);padding:14px 0}
 #proof{margin-top:8px}
 .picker{position:relative;cursor:pointer;margin:0}
 .picker input{position:absolute;opacity:0;width:1px;height:1px;min-height:0;padding:0}
+.spiderSource{margin:-8px 0 16px;line-height:1.7}
 #creator .actions,.import{margin-top:13px}
 details{font-size:14px;line-height:1.75}
 summary{display:list-item;color:var(--ink);padding:10px 0;font-weight:580}
