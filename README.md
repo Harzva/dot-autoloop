@@ -80,7 +80,19 @@ PaperFigure 的聊天记录提到 GPT-6.3 Astra 与 GPT-6.2-Astra。音频库另
 
 ### Harzva 如何交给 Otis？
 
-旧账号先停写，新账号重新授权并试读，核对最新进度后再逐条恢复。这里提供[七条任务的交接清单和回退办法](docs/handoff.md)，也能[直接复制一份交接摘要](https://harzva.github.io/dot-autoloop/story.html#handoff)。此处演示操作方法，未确认两个账号已完成切换。
+旧账号先停写，新账号重新授权并试读，核对最新进度后再逐条恢复。这里提供[七条任务的交接清单和回退办法](docs/handoff.md)，也能[直接复制一份交接摘要](https://harzva.github.io/dot-autoloop/story.html#handoff)。
+
+**12 月 24 日实测回执（7 条任务中已实跑接力 2 条，其余 5 条待逐条试接）：**
+
+1. **旧账号（Harzva · `Dot`）保持停写**：12 月 24 日 10:07 的活动页显示，原 7 条 AutoLoop（含 `PaperFigure` 12 月 18 日 17:10、`Spider` 12 月 18 日 17:42 累计 45,343 张目录卡）仍停留在 12 月 18 日断点，没有继续写入。
+
+![12 月 24 日 10:07 Harzva 端 Dot 活动页：原 7 条 AutoLoop 仍停留在 12 月 18 日断点](docs/screens/harzva-day24.jpg)
+
+2. **新账号（`otis`）完成接力并双任务并行**：Otis 沿用 `45,343 张目录卡` 等原断点，先后接手 `PaperFigure · AutoLoop` 与 `Spider · Astra 6.2 AutoLoop`；两条任务同时调用 `GPT-6.2-Astra`、各自独占写入避免抢占磁盘，由 Otis 统一调度并独立复核验收（`PaperFigure` 的 `F003030` 通过且 `F003527` 官方原图配准 `0.99387`；`Spider` 守护批次通过复核），均已出现在 `otis` 的「已完成」列表。
+
+![Otis 端双 GPT-6.2-Astra 并行调度实机对话：PaperFigure F003527 配准 0.99387 与 Spider 45,343 卡断点续跑各自独占写入](docs/screens/dot-parallel-astra.jpg)
+
+![Otis 账号活动页：已完成列表显示 Spider · Astra 6.2 AutoLoop 与 PaperFigure · AutoLoop 均通过独立复核](docs/screens/otis-activity.png)
 
 ## 第一次用
 

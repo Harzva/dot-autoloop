@@ -12,13 +12,18 @@ const passes = checks.filter(c=>c==="通过").length;
 const hours = Math.floor(record.minutes/60);
 const duration = `${hours} 小时 ${record.minutes%60} 分`;
 const shots = {
-  summary:["dot-summary","六个项目的同一轮汇报","12 月 17 日 · 05:37"],
-  day18:["dot-day18","七条任务的活动列表","12 月 18 日 · 多个时点"],
-  paper:["dot-paper","从第 106 篇到第 110 篇","12 月 18 日 · 16:50"],
-  report:["dot-report","第 93、94、95 篇的进展","12 月 17 日 · 04:53 至 08:51"],
-  runs:["runs","两轮续跑的结果","09:23 与 11:23 · 日期未显示"]
+  summary:["dot-summary.png","六个项目的同一轮汇报","12 月 17 日 · 05:37"],
+  day18:["dot-day18.png","七条任务的活动列表","12 月 18 日 · 多个时点"],
+  paper:["dot-paper.png","从第 106 篇到第 110 篇","12 月 18 日 · 16:50"],
+  report:["dot-report.png","第 93、94、95 篇的进展","12 月 17 日 · 04:53 至 08:51"],
+  harzva24:["harzva-day24.jpg","Harzva 端活动页仍停在 12 月 18 日","12 月 24 日 · 10:07"],
+  otis:["otis-activity.png","Otis 端活动页：两条任务已完成复核","12 月 24 日 · Otis 账号"],
+  parallel:["dot-parallel-astra.jpg","双 GPT-6.2-Astra 并行独占写入","12 月 24 日 · PaperFigure + Spider"],
+  astra62:["dot-astra-62.png","GPT-6.2-Astra 调通并完成 10/10 复核","12 月 24 日 · PaperFigure"],
+  modelCheck:["dot-model-check.jpg","GPT-6.3-Astra 被拒时保住 2/3 断点","12 月 24 日 · PaperFigure"],
+  runs:["runs.png","两轮续跑的结果","09:23 与 11:23 · 日期未显示"]
 };
-const pic = key=>"docs/screens/"+shots[key][0]+".png";
+const pic = key=>"docs/screens/"+shots[key][0];
 const links = {
   timeline:"检查点时间线",tokens:"模型与 Token",handoff:"交接清单"
 };
@@ -43,11 +48,11 @@ const projects = [
    d:"M4 6h4v4H4z M16 3h4v4h-4z M14 16h5v5h-5z M8 8l8-3 M6 10l8 8 M18 7l-1 9",pos:[449,53],
    period:"12.17 — 12.18",source:"TIMO 图 3(b) 已重绘为可编辑 SVG。",
    chart:()=>rows([["F000605 左半图","4 条连线方向正确"],["PiFi 图 2","7 / 7 条连线正确"]]),
-   text:"17 日的汇报提到左图支持拖动、导出与重新编辑，右图待完成。18 日记录了另一个 PiFi 案例的桌面拖拽和窄屏导入结果，正式编辑器未改。两项均来自 Dot 截图。",photo:"summary",next:"tokens"},
+   text:"17 日汇报左图可拖动导出、右图待完成，18 日记录 PiFi 图 2 结果。12 月 24 日已由 Otis 端接力：F003030 工程与连线通过，并由 GPT-6.2-Astra 推进 F003527 原图配准（0.99387）。",photo:"summary",next:"tokens"},
   {name:"小蜘蛛",sub:num(last[1])+" 张目录卡",value:"+"+num(last[1]-first[1]),unit:"张目录卡",
    d:"M9 5H3v15h18V8h-9z M7 15h2l2-3 3 5 2-3h2",pos:[539,215],
    period:"12.17 — 12.18",source:`${cards.length} 条记录，首尾相隔 36 小时 27 分 42 秒。`,
-   chart:spark,text:`本机扫描的目录卡从 ${num(first[1])} 增至 ${num(last[1])}。完成首层检查的目录从 ${num(first[2])} 增至 ${num(last[2])}，多查了 ${num(last[2]-first[2])} 个。未扫描或暂不可见的目录仍需另行核对。`,
+   chart:spark,text:`本机扫描的目录卡从 ${num(first[1])} 增至 ${num(last[1])}，首层检查多查 ${num(last[2]-first[2])} 个。12 月 24 日由 Otis 从 45,343 张目录卡断点派 GPT-6.2-Astra 续跑守护批次并独立复核，与 PaperFigure 各自独占写入。`,
    photo:"day18",next:"timeline"},
   {name:"WeMediaBot",sub:"2 条 AutoLoop",value:"2",unit:"条独立任务",
    d:"M4 7h4c5 0 4 10 9 10h4 M18 14l3 3-3 3 M4 17h3l3-3 M14 9l2-2h5 M18 4l3 3-3 3",pos:[449,377],
@@ -138,7 +143,7 @@ $("#copy").onclick=async()=>{
     $("#status").textContent="已选中摘要，请手动复制。";
   }
 };
-const gallery=["summary","day18","paper","report"];
+const gallery=["summary","day18","paper","report","harzva24","otis","parallel","astra62"];
 $("#gallery").innerHTML=gallery.map(k=>`<button data-shot="${k}"><img src="${pic(k)}" alt=""><span>${shots[k][1]}</span><small>${shots[k][2]}</small></button>`).join("");
 const dialog=$("dialog");
 let current;

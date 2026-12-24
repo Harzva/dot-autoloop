@@ -2,7 +2,7 @@
 
 [查看交接图谱](https://harzva.github.io/dot-autoloop/story.html#handoff) · [打开指令生成器](https://harzva.github.io/dot-autoloop/) · [查看一份交接摘要](../evidence/brief.txt)
 
-**先让 Harzva 停止写入，再让 Otis 只读核对。确认无冲突后，逐条恢复。** 本页用历史记录演示操作，尚无两个账号完成切换的实测回执。
+**先让 Harzva 停止写入，再让 Otis 只读核对。确认无冲突后，逐条恢复。** 2026 年 12 月 24 日已实测完成 **2 条任务（PaperFigure、Spider）** 从 Harzva 到 Otis 的断点接力与独立复核；其余 5 条任务仍按历史记录演示，待逐条试接。
 
 [切换账号](https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile)不会合并聊天、文件或记忆。交接时保留项目产物、已验证的进度和下一步。新账号需要独立授权。在上述官方说明中，尚未找到把 Dot 身份、内部记忆和运行状态整体搬到另一个账号的操作。
 
@@ -20,13 +20,24 @@
 
 | 任务 | Otis 先核对什么 | 继续前的约束 |
 | --- | --- | --- |
-| 1 · PaperFigure | TIMO 图 3(b) 的 SVG 和 11 项检查，F000605 左图的 4 条连线 | 确认右图仍未完成后再接手 |
-| 2 · AAAI 2027 | 12 月 17 日到第 93 篇，18 日清单已到第 110 篇 | 以最新清单和稿件为准，禁止重复写稿或发布 |
-| 3 · 小蜘蛛 | 目录卡从 43,756 增至 45,343，已查首层的目录从 19,247 增至 20,237 | 从实际扫描位置继续，先核对 44 个候选 |
+| 1 · PaperFigure | TIMO 图 3(b) 的 SVG 和 11 项检查，F000605 左图的 4 条连线 | **12 月 24 日已实测接力**：Otis 端 F003030 通过，GPT-6.2-Astra 推进 F003527 原图配准（0.99387） |
+| 2 · AAAI 2027 | 12 月 17 日到第 93 篇，18 日清单已到第 110 篇 | 以最新清单和稿件为准，禁止重复写稿或发布（待试接） |
+| 3 · 小蜘蛛 | 目录卡从 43,756 增至 45,343，已查首层的目录从 19,247 增至 20,237 | **12 月 24 日已实测接力**：Otis 从 45,343 卡断点派 GPT-6.2-Astra 续跑守护批次并独立复核，与 PaperFigure 各自独占写入 |
 | 4 · Wemedia Auto Loop | 两条 WatchPaw 记录的公开回执 | 缺少回执时先查原结果，避免重复发布 |
 | 5 · WemediaBot 全量验收后更新正式版 | 隔离环境修复、回滚测试和全量验收结果 | 未通过前不更新正式版 |
 | 6 · 音频知识库 | 32 份素材的哈希和授权状态 | 哈希匹配后仍需核实授权才能入库 |
 | 7 · BotStudio | 第 17 轮登录阻塞、视频产物和会话记忆测试 | 等本人完成认证，核对原请求后再试 |
+
+### 12 月 24 日实测接力对照（已接力 PaperFigure 与 Spider）
+
+- **旧端停写**：12 月 24 日 10:07 Harzva 端活动页显示原 7 条 AutoLoop 均停留在 12 月 18 日断点。
+- **新端并行与复核**：Otis 端同时运行两条 `GPT-6.2-Astra` AutoLoop（PaperFigure 与 Spider 各自独占写入），两条任务均已出现在 Otis 活动页「已完成」列表。
+
+![12 月 24 日 10:07 Harzva 端 Dot 活动页仍停在 12 月 18 日断点](screens/harzva-day24.jpg)
+
+![Otis 端双 GPT-6.2-Astra 并行调度 PaperFigure 与 Spider](screens/dot-parallel-astra.jpg)
+
+![Otis 活动页已完成列表中的 Spider 与 PaperFigure](screens/otis-activity.png)
 
 ## 2　Otis 端只读试接
 

@@ -26,7 +26,7 @@
 <main>
   <div class="heading">
     <div><p class="edition">HARZVA &nbsp; / &nbsp; 项目实录 &nbsp; 01</p><h1>6 个项目，7 条 AutoLoop</h1></div>
-    <p class="dates">2026.12.10 — 12.18<span>北京时间 · 历史记录</span></p>
+    <p class="dates">2026.12.10 — 12.24<span>北京时间 · 含 12.24 Otis 接力实录</span></p>
   </div>
   <nav aria-label="实录视图">
     <a href="#map">项目图谱</a><a href="#timeline">时间线</a><a href="#tokens">模型与 Token</a><a href="#handoff">账号交接</a>
@@ -57,14 +57,20 @@
     <div id="compare" aria-live="polite"></div>
     <h3>哪些模型有记录？</h3>
     <dl class="models">
-      <div><dt>PaperFigure</dt><dd>12 月 17 日的 <button class="inline" data-shot="summary">Dot 汇报</button>写明 GPT-6.3 Astra，persistent 是推理模式。此处依据聊天自述，缺少逐次调用明细。</dd></div>
+      <div><dt>PaperFigure</dt><dd>12 月 17 日 <button class="inline" data-shot="summary">Dot 汇报</button>写明 GPT-6.3 Astra（persistent 为推理模式）。12 月 24 日 Otis 端实测：原生 GPT-6.3-Astra 派单被拒且本机 Codex 额度耗尽时未私自换模型（<button class="inline" data-shot="modelCheck">派单核验</button>），随后调通 GPT-6.2-Astra 完成 10/10 独立复核并续跑 F003527（<button class="inline" data-shot="astra62">Astra 6.2 复核</button>）。</dd></div>
+      <div><dt>小蜘蛛</dt><dd>12 月 17–18 日 48 条检查点未记录底层模型；12 月 24 日 Otis 端从 45,343 卡断点续跑时，实机记录由 GPT-6.2-Astra 独立执行、Otis 独立复核，并与 PaperFigure 各自独占写入（<button class="inline" data-shot="parallel">双任务并行</button>）。</dd></div>
       <div><dt>音频知识库</dt><dd id="audioModel"></dd></div>
-      <div><dt>其他四个项目</dt><dd>AAAI、小蜘蛛、WeMediaBot 和 BotStudio 的底层模型未确认。Python、Node、Chrome 和 Antigravity Bot CLI 仅能说明所用工具。</dd></div>
+      <div><dt>其他三个项目</dt><dd>AAAI、WeMediaBot 和 BotStudio 的底层模型未确认。Python、Node、Chrome 和 Antigravity Bot CLI 仅能说明所用工具。</dd></div>
     </dl>
   </section>
   <section data-page="handoff" hidden aria-label="账号交接方法">
     <div class="sectionTop"><h2>Harzva → Otis</h2><a href="https://github.com/Harzva/dot-autoloop/blob/main/docs/handoff.md">七条任务交接清单 ↗</a></div>
-    <p class="note">用项目文件和检查点交接进度。下方为历史任务示范，未查到完成迁移的回执。</p>
+    <p class="note">用项目文件和检查点交接进度。12 月 24 日实测：Harzva 端 7 条任务仍停在 12 月 18 日断点，Otis 端已完成 PaperFigure 与 Spider 两条任务的断点接力与独立复核；其余 5 条待逐条试接。</p>
+    <div class="proofGrid" aria-label="12 月 24 日实测接力截图">
+      <button data-shot="harzva24"><img src="docs/screens/harzva-day24.jpg" alt="12 月 24 日 Harzva 端 Dot 活动页"><span>1. 旧端停写对照 · Harzva</span><small>12 月 24 日 10:07 仍停在 12 月 18 日断点（含 Spider 45,343 卡）</small></button>
+      <button data-shot="parallel"><img src="docs/screens/dot-parallel-astra.jpg" alt="Otis 端双 GPT-6.2-Astra 并行对话"><span>2. 双 Astra 6.2 并行续跑</span><small>PaperFigure F003527 配准 0.99387 与 Spider 各自独占写入</small></button>
+      <button data-shot="otis"><img src="docs/screens/otis-activity.png" alt="Otis 账号活动页已完成列表"><span>3. 新端独立复核通过 · Otis</span><small>Otis 活动页「已完成」列出 Spider 与 PaperFigure</small></button>
+    </div>
     <div class="transfer">
       <ol>
         <li><h3>Harzva 停写</h3>逐条暂停旧定时任务，核对仍在执行的本机工作。记录最后一次通过的检查和未决项。</li>
