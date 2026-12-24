@@ -13,3 +13,8 @@ config.jsonc
 *.key
 *.sqlite*
 dot-probe-*.txt
+.build/
+.swiftpm/
+plugins/dot-wrapper/.build/
+plugins/dot-wrapper/.swiftpm/
+plugins/dot-wrapper/dist/

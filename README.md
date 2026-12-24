@@ -36,7 +36,8 @@ DotCrew
 │   ├── Codex      编程开发
 │   └── 其他智能体适配
 ├── Plugins        插件生态
-│   └── Spider     小蜘蛛知识地图（独立仓库 Harzva/spidermap；轻量版内置 plugins/spider/）
+│   ├── Spider      小蜘蛛知识地图（独立仓库 Harzva/spidermap；轻量版内置 plugins/spider/）
+│   └── Dot Wrapper macOS 原生 Swift AX MCP 桥（仅限 macOS 14+，内置 plugins/dot-wrapper/，让外部 Agent 反向调用 Dot）
 ├── Scenarios      12 个可复用场景库
 ├── Handoff        跨账号交接
 ├── Observatory    可视化观测
@@ -80,6 +81,7 @@ Dot 自身执行    CodeBuddy        Codex         本地工具
 
 - **自己做一个场景。** 点[自建场景](https://harzva.github.io/dot-autoloop/scenes.html#create)，填四项就能下载并分享模板。也可以把现有场景改成自己的。[看贡献指南](scenes/README.md)
 - **想看自己的目录树。** 小蜘蛛已独立开源在 [Harzva/spidermap](https://github.com/Harzva/spidermap)（多目录分批建图 + 轨迹验真，不含私人目录数据）；本仓库 [plugins/spider](plugins/spider/README.md) 仍保留单文件轻量版供离线快照试用，直接复制指令不需要装 Python。
+- **想让 Codex / Antigravity / Claude Code 反向调用 Dot（仅限 macOS 14+）。** 使用内置插件 [Dot Wrapper](plugins/dot-wrapper/README.md)（原生 Swift AX 引擎 + SQLite WAL 队列 + 零 Token `watch` + stdio MCP）：把 macOS `ChatGPT.app`（Dot / ChatGPT 模式）封装成标准 MCP 子智能体，支持 Commit-Point `unconfirmed` 绝不重发、额度墙与模型锁识别（`升级订阅以继续` / `你的使用额度已用尽` / `MODEL_DOWNGRADED`），并打通跨账号独立任务的反向事件汇报。仓库仅包含纯净源码，预编译二进制由 GitHub Actions macOS workflow 自动构建并发布至 [GitHub Releases](https://github.com/Harzva/dot-autoloop/releases)（本地也可运行 `bash plugins/dot-wrapper/scripts/build.sh` 编译）。
 
 ## 真实项目实录
 
@@ -138,7 +140,7 @@ PaperFigure 的聊天记录提到 GPT-6.3 Astra 与 GPT-6.2-Astra。音频库另
 
 ![Otis 账号活动页：已完成列表显示 Spider · Astra 6.2 AutoLoop 与 PaperFigure · AutoLoop 均通过独立复核](docs/screens/otis-activity.png)
 
-3. **默认开启事件触发汇报（停用固定分钟定时轮询）**：12 月 24 日 11:36 实测，已让 Dot 停掉每 15 分钟检查日志的定时轮询，改用任务回传事件触发汇报——只要有阶段推进、完成、验收失败或关键阻塞就立即汇报，不等固定时间。**当前唯一边界**：其他账号独立运行的本机任务目前尚未接入 Dot 的事件通知。本仓库的指令页、`scenes.html`、`SKILL.md` 与 `docs/prompts.md` 已全部将**事件触发汇报**设为默认开启。
+3. **默认开启事件触发汇报（停用固定分钟定时轮询）**：12 月 24 日 11:36 实测，已让 Dot 停掉每 15 分钟检查日志的定时轮询，改用任务回传事件触发汇报——只要有阶段推进、完成、验收失败或关键阻塞就立即汇报，不等固定时间。**当前唯一边界**：其他账号独立运行的本机任务目前尚未原生接入 Dot 事件通知（macOS 14+ 用户可通过内置插件 [Dot Wrapper](plugins/dot-wrapper/README.md) 反向桥接回 Dot）。本仓库的指令页、`scenes.html`、`SKILL.md` 与 `docs/prompts.md` 已全部将**事件触发汇报**设为默认开启。
 
 ![Dot 实测：停掉 15 分钟定时轮询，改用任务回传事件触发汇报并说明跨账号边界](docs/screens/dot-event-driven.jpg)
 

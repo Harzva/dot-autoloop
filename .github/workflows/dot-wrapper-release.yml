@@ -1,0 +1,122 @@
+name: Dot Wrapper macOS CI & Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dot-wrapper/**"
+      - ".github/workflows/dot-wrapper-release.yml"
+    tags:
+      - "dot-wrapper-v*"
+  pull_request:
+    paths:
+      - "plugins/dot-wrapper/**"
+      - ".github/workflows/dot-wrapper-release.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag to publish a GitHub Release (leave empty for CI build & artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test-macos:
+    name: Build & Test DotWorker (macOS)
+    runs-on: macos-15
+    steps:
+      - name: Checkout DotCrew
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: |
+          swift --version
+          uname -m
+
+      - name: Run SwiftPM unit tests (-warnings-as-errors)
+        working-directory: plugins/dot-wrapper
+        run: swift test -j 4 -Xswiftc -warnings-as-errors
+
+      - name: Build Universal 2 release binary
+        run: |
+          bash plugins/dot-wrapper/scripts/build.sh \
+            --universal \
+            --out "$RUNNER_TEMP/dot-wrapper-dist" \
+            --scratch-path "$RUNNER_TEMP/dot-wrapper-build"
+
+      - name: Verify Universal 2 binary & package archive
+        id: pkg
+        run: |
+          BIN="$RUNNER_TEMP/dot-wrapper-dist/DotWorker"
+          lipo -info "$BIN"
+          VERSION=$("$BIN" --version)
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            TAG="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="dot-wrapper-v${VERSION}"
+          fi
+          ARCHIVE="DotWorker-${TAG}-macos.zip"
+          STAGE="$RUNNER_TEMP/dot-wrapper-release"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/DotWorker"
+          cp plugins/dot-wrapper/README.md "$STAGE/README.md"
+          cp plugins/dot-wrapper/SKILL.md "$STAGE/SKILL.md"
+          (cd "$STAGE" && zip -9 "$RUNNER_TEMP/$ARCHIVE" DotWorker README.md SKILL.md)
+          (cd "$RUNNER_TEMP" && shasum -a 256 "$ARCHIVE" > SHA256SUMS.txt)
+          cat "$RUNNER_TEMP/SHA256SUMS.txt"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload CI build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dot-wrapper-macos
+          path: |
+            ${{ runner.temp }}/${{ steps.pkg.outputs.archive }}
+            ${{ runner.temp }}/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/dot-wrapper-v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+        run: |
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' \
+            "## DotCrew · Dot Wrapper (\`${TAG}\`)" \
+            "" \
+            "> **仅限 macOS 14.0+（Universal 2: arm64 + x86_64）** · 原生 Swift AX 引擎，将官方 macOS \`ChatGPT.app\`（Dot / ChatGPT 模式）封装为标准 stdio MCP Server、CLI 与零 Token SQLite WAL 队列。" \
+            "" \
+            "### 包含文件" \
+            "- \`${ARCHIVE}\`（含 \`DotWorker\` Universal 2 二进制、\`README.md\` 与 \`SKILL.md\`）" \
+            "- \`SHA256SUMS.txt\`" \
+            "" \
+            "### 安装与自检" \
+            "\`\`\`sh" \
+            "shasum -a 256 -c SHA256SUMS.txt" \
+            "unzip ${ARCHIVE} -d ~/.local/bin" \
+            "xattr -dr com.apple.quarantine ~/.local/bin/DotWorker" \
+            "~/.local/bin/DotWorker probe --json" \
+            "\`\`\`" \
+            "" \
+            "详细用法与 MCP 配置见 \`plugins/dot-wrapper/README.md\`。" \
+            > "$NOTES"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$RUNNER_TEMP/$ARCHIVE" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$RUNNER_TEMP/$ARCHIVE" \
+              "$RUNNER_TEMP/SHA256SUMS.txt" \
+              --title "DotCrew · Dot Wrapper ${TAG}" \
+              --notes-file "$NOTES"
+          fi

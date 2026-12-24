@@ -39,3 +39,7 @@ python3 -B dotloop.py next plan.local.json --json > progress.local.json
 - 已在本机安装兼容 AutoLoop 的用户可追加 `--canonical`，与 `autoloop chatgpt plan-ready` 比较。该选项将调度字段放入本机临时文件，遇到缺失或结果不一致就报错。
 
 运行单元测试可用 `python3 -B -m unittest discover -s tests`。
+
+## 可选原生 MCP 插件：Dot Wrapper（仅限 macOS 14+）
+
+如需从 Antigravity、Codex 或 Claude Code 反向通过 MCP 调用本机 macOS `ChatGPT.app`（Dot / ChatGPT 模式），可使用仓库内置的原生 Swift 插件 [Dot Wrapper](../plugins/dot-wrapper/README.md)（配套 Agent 规范见 [SKILL.md](../plugins/dot-wrapper/SKILL.md)）。仓库仅维护 Swift 源码与构建脚本，预编译二进制由 GitHub Actions 自动发布至 Releases。
