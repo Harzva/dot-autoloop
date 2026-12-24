@@ -423,10 +423,18 @@ public final class DotCrewWebServer: @unchecked Sendable {
           let healthResp = try service.healthCheck()
           initialJSON = try DotJSON.encodeString(healthResp, pretty: false)
         }
+        let rawQuerySkin = req.query["skin"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSkin: String
+        if let rawQuerySkin, !rawQuerySkin.isEmpty {
+          resolvedSkin = DotCrewSettings.normalizeCardSkin(rawQuerySkin)
+        } else {
+          resolvedSkin = service.currentCardSkin()
+        }
         let html = MCPAppUI.renderInlineCardHTML(
           version: DotCrewInfo.version,
           initialPayloadJSON: initialJSON,
-          webAPI: true
+          webAPI: true,
+          initialSkin: resolvedSkin
         )
         return HTTPResponse(
           statusCode: 200,
@@ -516,6 +524,84 @@ public final class DotCrewWebServer: @unchecked Sendable {
       }
     }
 
+    if req.method == "GET" && req.path == "/api/image" {
+      guard let jobID = (req.query["job_id"] ?? req.query["id"])?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+        !jobID.isEmpty
+      else {
+        return jsonError(
+          status: 400,
+          code: "missing_job_id",
+          message: "GET /api/image requires a non-empty job_id query parameter."
+        )
+      }
+      let rawIndex = (req.query["index"] ?? "0").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let index = Int(rawIndex), index >= 0 else {
+        return jsonError(
+          status: 400,
+          code: "invalid_image_index",
+          message: "GET /api/image requires a non-negative integer index."
+        )
+      }
+      guard let job = try? service.store.getJob(id: jobID) else {
+        return jsonError(status: 404, code: "job_not_found", message: "Job '\(jobID)' not found.")
+      }
+      guard let images = job.generatedImages, index < images.count else {
+        return jsonError(
+          status: 404,
+          code: "image_not_found",
+          message: "Image index \(index) not found for job '\(jobID)'."
+        )
+      }
+      let img = images[index]
+      let imagesRoot = service.paths.dataDir
+        .appendingPathComponent("images", isDirectory: true)
+        .resolvingSymlinksInPath()
+        .standardizedFileURL
+        .path
+      let rootPrefix = imagesRoot.hasSuffix("/") ? imagesRoot : imagesRoot + "/"
+
+      var lstatBuf = stat()
+      guard lstat(img.path, &lstatBuf) == 0,
+        (lstatBuf.st_mode & S_IFMT) == S_IFREG
+      else {
+        return jsonError(
+          status: 403,
+          code: "image_path_rejected",
+          message: "Image file is missing or not a regular file."
+        )
+      }
+      let resolvedPath = URL(fileURLWithPath: img.path)
+        .resolvingSymlinksInPath()
+        .standardizedFileURL
+        .path
+      guard resolvedPath.hasPrefix(rootPrefix) else {
+        return jsonError(
+          status: 403,
+          code: "image_path_rejected",
+          message: "Image path is outside the managed images directory."
+        )
+      }
+      let maxBytes = 50 * 1024 * 1024
+      guard lstatBuf.st_size > 0 && Int64(lstatBuf.st_size) <= Int64(maxBytes),
+        let data = try? Data(contentsOf: URL(fileURLWithPath: resolvedPath))
+      else {
+        return jsonError(
+          status: 404,
+          code: "image_unreadable",
+          message: "Image file could not be read."
+        )
+      }
+      let mime = img.mimeType.hasPrefix("image/") ? img.mimeType : "image/png"
+      return HTTPResponse(
+        statusCode: 200,
+        reason: "OK",
+        contentType: mime,
+        body: data,
+        extraHeaders: apiSecurityHeaders()
+      )
+    }
+
     if req.method == "GET" && req.path == "/api/job" {
       guard let jobID = (req.query["job_id"] ?? req.query["id"])?
         .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -600,7 +686,7 @@ public final class DotCrewWebServer: @unchecked Sendable {
       ("X-Content-Type-Options", "nosniff"),
       (
         "Content-Security-Policy",
-        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'"
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
       ),
     ]
   }

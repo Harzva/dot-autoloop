@@ -1,8 +1,11 @@
 import ApplicationServices
 import Carbon.HIToolbox
 import Cocoa
+import CryptoKit
 import Darwin
 import Foundation
+import ImageIO
+import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 // MARK: - Main-Thread & Timing Helpers
@@ -358,6 +361,10 @@ private struct ParsedDotScreen {
   let newChatButtons: [(title: String, element: AXUIElement, enabled: Bool)]
   let sidebarConversations: [(title: String, element: AXUIElement)]
   let conversationGroup: AXUIElement?
+  let articleElements: [AXUIElement]
+  let conversationImageCount: Int
+  let conversationImageCandidates: [AXUIElement]
+  let latestAssistantImageCandidates: [AXUIElement]
   let messages: [DotMessageTurn]
   let composer: AXUIElement?
   let composerIsProseMirror: Bool
@@ -995,6 +1002,12 @@ public final class DotAXEngine: DotAXDriving {
     let baselineLastText = screen.messages.last?.text
     let baselineConversation = screen.activeConversation
     let baselineModel = screen.quota.activeModel
+    let baselineImageCount = screen.conversationImageCount
+    // Never leak outputDir into the prompt sent to ChatGPT.app.
+    let outgoingPrompt =
+      (request.expectImage == true)
+      ? Self.imageGenerationPrompt(basePrompt: request.prompt, aspectRatio: request.aspectRatio)
+      : request.prompt
 
     // When attachments are provided, attach and verify composer evidence BEFORE inserting text or sending.
     // On any failure, throw `attachment_attach_failed` (never silently drop attachments and send text-only).
@@ -1031,7 +1044,7 @@ public final class DotAXEngine: DotAXDriving {
         appAX: screen.penetrated.appAX,
         composer: refreshedComposer,
         sendButtonEnabled: screen.sendButtonEnabled,
-        prompt: request.prompt,
+        prompt: outgoingPrompt,
         windowTitleHint: request.windowTitleHint,
         pidHint: effectivePidHint,
         focusGuard: focusGuard
@@ -1043,7 +1056,7 @@ public final class DotAXEngine: DotAXDriving {
         appAX: screen.penetrated.appAX,
         composer: composer,
         sendButtonEnabled: screen.sendButtonEnabled,
-        prompt: request.prompt,
+        prompt: outgoingPrompt,
         windowTitleHint: request.windowTitleHint,
         pidHint: effectivePidHint,
         focusGuard: focusGuard
@@ -1143,6 +1156,7 @@ public final class DotAXEngine: DotAXDriving {
       actualModel: confirmed.quota.activeModel ?? baselineModel,
       baselineMessageCount: baselineCount,
       baselineLastText: baselineLastText,
+      baselineImageCount: baselineImageCount,
       sentAt: Date().timeIntervalSince1970
     )
   }
@@ -1152,8 +1166,153 @@ public final class DotAXEngine: DotAXDriving {
     windowTitleHint: String?,
     pidHint: Int32?
   ) throws -> DotReplySnapshot {
+    try extractLatestReply(
+      conversation: conversation,
+      expectImage: false,
+      windowTitleHint: windowTitleHint,
+      pidHint: pidHint
+    )
+  }
+
+  public func extractLatestReply(
+    conversation: String?,
+    expectImage: Bool,
+    windowTitleHint: String?,
+    pidHint: Int32?
+  ) throws -> DotReplySnapshot {
     let screen = try resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)
-    return makeReplySnapshot(from: screen, requestedConversation: conversation)
+    return makeReplySnapshot(
+      from: screen,
+      requestedConversation: conversation,
+      expectImage: expectImage
+    )
+  }
+
+  /// Extracts newly generated images from the latest assistant turn as local PNGs (`0600`).
+  /// Strategy 1: Native Download button (`~/Downloads` diff + PNG normalization).
+  /// Strategy 2: Precision window crop via ScreenCaptureKit `SCScreenshotManager` (no full-window fakes).
+  public func extractGeneratedImages(
+    jobID: String,
+    baselineImageCount: Int,
+    imagesDir: URL,
+    outputDir: String?,
+    windowTitleHint: String?,
+    pidHint: Int32?
+  ) -> (images: [DotGeneratedImage], imageError: String?) {
+    let screen: ParsedDotScreen
+    do {
+      screen = try resolveScreen(windowTitleHint: windowTitleHint, pidHint: pidHint)
+    } catch let problem as DotProblem {
+      if problem.code == "chatgpt_window_minimized" {
+        return ([], "chatgpt_window_minimized_cannot_capture")
+      }
+      return ([], problem.code)
+    } catch {
+      return ([], "image_capture_failed")
+    }
+
+    let candidates: [AXUIElement] = {
+      if !screen.latestAssistantImageCandidates.isEmpty {
+        return screen.latestAssistantImageCandidates
+      }
+      if screen.conversationImageCandidates.count > max(0, baselineImageCount) {
+        return Array(screen.conversationImageCandidates.dropFirst(max(0, baselineImageCount)))
+      }
+      return []
+    }()
+
+    guard !candidates.isEmpty else {
+      return ([], "no_generated_image_found")
+    }
+
+    let fm = FileManager.default
+    let safeJobID = Self.sanitizeImageFileToken(jobID, fallback: "job")
+    let jobImagesDir = imagesDir.appendingPathComponent(safeJobID, isDirectory: true)
+    do {
+      try fm.createDirectory(
+        at: jobImagesDir,
+        withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700]
+      )
+    } catch {
+      return ([], "image_storage_failed")
+    }
+
+    let focusGuard = BackgroundFocusGuard.capture(targetBundleID: bundleID)
+    defer { _ = focusGuard.restoreIfTargetStoleFocus() }
+
+    let stopRoot = screen.conversationGroup ?? screen.penetrated.webArea
+    let targetWindowID = findMatchingWindowID(
+      pid: screen.penetrated.pid,
+      expectedBounds: screen.penetrated.windowBounds
+    )
+    let shortID = String(safeJobID.prefix(8))
+    var savedImages: [DotGeneratedImage] = []
+
+    for (offset, imageEl) in candidates.enumerated() {
+      let index = offset + 1
+      let destURL = jobImagesDir.appendingPathComponent("image-\(index).png")
+
+      // Strategy 1: Native download button (preferred when available).
+      var captured: (pngData: Data, width: Int, height: Int, source: String)?
+      if let downloadBtn = findNearbyDownloadButton(for: imageEl, stopAt: stopRoot) {
+        if let downloaded = tryCaptureViaNativeDownload(button: downloadBtn) {
+          captured = (downloaded.pngData, downloaded.width, downloaded.height, "download")
+        }
+      }
+
+      // Strategy 2: Precision window crop via ScreenCaptureKit.
+      if captured == nil,
+        let windowID = targetWindowID,
+        let pos = axPoint(imageEl, kAXPositionAttribute),
+        let sz = axSize(imageEl, kAXSizeAttribute),
+        Self.isGeneratedImageCandidate(width: Double(sz.width), height: Double(sz.height))
+      {
+        let imageRect = CGRect(origin: pos, size: sz)
+        if let cropped = tryCaptureViaWindowCrop(windowID: windowID, screenRect: imageRect) {
+          captured = (cropped.pngData, cropped.width, cropped.height, "window_crop")
+        }
+      }
+
+      guard let result = captured else { continue }
+      guard (try? result.pngData.write(to: destURL, options: .atomic)) != nil else { continue }
+      try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destURL.path)
+
+      var copiedToPath: String?
+      if let outputDir = outputDir?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !outputDir.isEmpty
+      {
+        let outDirURL = URL(fileURLWithPath: outputDir, isDirectory: true)
+        let copyURL = Self.nextCollisionSafeImageURL(
+          in: outDirURL, baseName: "dotcrew-\(shortID)-\(index)", ext: "png")
+        if (try? result.pngData.write(to: copyURL, options: .atomic)) != nil {
+          try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copyURL.path)
+          copiedToPath = copyURL.path
+        }
+      }
+
+      let digest = SHA256.hash(data: result.pngData).map { String(format: "%02x", $0) }.joined()
+      savedImages.append(
+        DotGeneratedImage(
+          path: destURL.path,
+          filename: destURL.lastPathComponent,
+          mimeType: "image/png",
+          width: result.width,
+          height: result.height,
+          sizeBytes: Int64(result.pngData.count),
+          sha256: digest,
+          captureSource: result.source,
+          copiedTo: copiedToPath
+        )
+      )
+    }
+
+    if savedImages.isEmpty {
+      let reason =
+        targetWindowID == nil ? "chatgpt_window_minimized_cannot_capture" : "image_capture_failed"
+      return ([], reason)
+    }
+    return (savedImages, nil)
   }
 
   public func recoverReadOnly(
@@ -1309,6 +1468,72 @@ public final class DotAXEngine: DotAXDriving {
       return "Message delivery failed (未送达 / 消息发送失败)"
     }
     return nil
+  }
+
+  /// Detects text cues indicating ChatGPT is still actively generating an image.
+  public static func isImageGeneratingText(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 200 else { return false }
+    let lower = trimmed.lowercased()
+    let cues: [String] = [
+      "creating image",
+      "generating image",
+      "getting started",
+      "正在创建图片",
+      "正在生成图片",
+      "图片生成中",
+      "正在绘图",
+    ]
+    return cues.contains(where: { lower.contains($0) })
+  }
+
+  /// Detects a native image download/save button label while rejecting unrelated nav/app labels.
+  public static func isDownloadImageButtonLabel(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = trimmed.lowercased()
+    guard !lower.isEmpty, lower.count <= 48 else { return false }
+    let excluded: [String] = [
+      "desktop", "macos", "windows", "app", "应用", "客户端", "桌面版",
+      "pdf", "audio", "video", "音频", "视频", "chat", "history", "聊天记录",
+      "export", "导出", "transcript",
+    ]
+    if excluded.contains(where: { lower.contains($0) }) {
+      return false
+    }
+    let exactLabels: Set<String> = [
+      "download",
+      "download image",
+      "save image",
+      "download png",
+      "下载",
+      "下载图片",
+      "保存图片",
+      "下载原图",
+      "保存原图",
+    ]
+    if exactLabels.contains(lower) {
+      return true
+    }
+    return lower.contains("download image")
+      || lower.contains("save image")
+      || lower.contains("下载图片")
+      || lower.contains("保存图片")
+  }
+
+  /// Returns true when an AX image rectangle is large enough to be a generated image rather than an avatar/icon.
+  public static func isGeneratedImageCandidate(width: Double, height: Double) -> Bool {
+    width >= 128 && height >= 128
+  }
+
+  /// Builds the outgoing prompt sent to ChatGPT.app for image generation.
+  /// Appends a concise aspect ratio hint when present; NEVER includes `outputDir`.
+  public static func imageGenerationPrompt(basePrompt: String, aspectRatio: String?) -> String {
+    let trimmedBase = basePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let ratio = aspectRatio?.trimmingCharacters(in: .whitespacesAndNewlines), !ratio.isEmpty
+    else {
+      return trimmedBase
+    }
+    return "\(trimmedBase)\n\nAspect ratio: \(ratio)"
   }
 
   /// Detects live Dot / ChatGPT typing or thinking status indicators from non-message UI chrome texts.
@@ -2119,7 +2344,19 @@ public final class DotAXEngine: DotAXDriving {
       activeModelHint = nil
     }
 
+    // Collect generated-image candidates (`AXImage` >= 128x128) inside the conversation.
+    let imageCandidates: (all: [AXUIElement], latestAssistant: [AXUIElement]) = {
+      if let convGroup = conversationGroup {
+        return collectGeneratedImageCandidates(in: convGroup)
+      }
+      if !articleElements.isEmpty {
+        return collectGeneratedImageCandidates(inArticles: articleElements)
+      }
+      return ([], [])
+    }()
+
     let typingIndicatorActive = Self.detectTypingIndicator(in: chromeTexts)
+      || chromeTexts.contains(where: { Self.isExplicitImageGeneratingChromeText($0) })
 
     let activeConversation: String? = {
       let webTitle = penetrated.webAreaTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2144,6 +2381,10 @@ public final class DotAXEngine: DotAXDriving {
       newChatButtons: newChatButtons,
       sidebarConversations: sidebarConversations,
       conversationGroup: conversationGroup,
+      articleElements: articleElements,
+      conversationImageCount: imageCandidates.all.count,
+      conversationImageCandidates: imageCandidates.all,
+      latestAssistantImageCandidates: imageCandidates.latestAssistant,
       messages: messages,
       composer: composer,
       composerIsProseMirror: composerIsProseMirror,
@@ -2536,7 +2777,8 @@ public final class DotAXEngine: DotAXDriving {
 
   private func makeReplySnapshot(
     from screen: ParsedDotScreen,
-    requestedConversation: String?
+    requestedConversation: String?,
+    expectImage: Bool = false
   ) -> DotReplySnapshot {
     let isGenerating = screen.isGenerating
     let typingActive = screen.typingIndicatorActive
@@ -2584,18 +2826,480 @@ public final class DotAXEngine: DotAXDriving {
       bubbleCount = 0
     }
 
+    let imageStillGenerating: Bool = {
+      guard expectImage, let text = replyText, Self.isImageGeneratingText(text) else {
+        return false
+      }
+      let lower = text.lowercased()
+      if lower.contains("getting started") {
+        return screen.latestAssistantImageCandidates.isEmpty && text.count <= 120
+      }
+      return text.count <= 160
+    }()
+
     return DotReplySnapshot(
       conversation: conv,
-      isGenerating: isGenerating,
+      isGenerating: isGenerating || imageStillGenerating,
       text: replyText,
       sender: replySender,
       messageCount: messages.count,
       actualModel: screen.quota.activeModel,
       quota: screen.quota,
       errorBanner: screen.errorBanner,
-      typingIndicatorActive: typingActive,
+      typingIndicatorActive: typingActive || imageStillGenerating,
       bubbleCount: bubbleCount
     )
+  }
+
+  // MARK: - Generated Image Detection & Extraction Helpers
+
+  private static func isExplicitImageGeneratingChromeText(_ text: String) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.count <= 120 else { return false }
+    let lower = trimmed.lowercased()
+    let explicitCues = [
+      "creating image",
+      "generating image",
+      "正在创建图片",
+      "正在生成图片",
+      "图片生成中",
+      "正在绘图",
+    ]
+    return explicitCues.contains(where: { lower.contains($0) })
+  }
+
+  private func collectGeneratedImageCandidates(in conversationGroup: AXUIElement) -> (
+    all: [AXUIElement], latestAssistant: [AXUIElement]
+  ) {
+    var all: [AXUIElement] = []
+    var latestAssistant: [AXUIElement] = []
+    var seenFrames: Set<String> = []
+    var currentRoleIsAssistant = false
+    var visited = 0
+    let maxNodes = 6000
+
+    func isUserHeading(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower.hasPrefix("你说") || lower.hasPrefix("你說") || lower.hasPrefix("you said")
+    }
+
+    func isAssistantHeading(_ raw: String) -> Bool {
+      let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      return lower.hasPrefix("chatgpt 说") || lower.hasPrefix("chatgpt 說")
+        || lower.hasPrefix("chatgpt said") || lower.hasPrefix("assistant said")
+    }
+
+    func recordCandidate(_ node: AXUIElement) {
+      guard let sz = axSize(node, kAXSizeAttribute),
+        Self.isGeneratedImageCandidate(width: Double(sz.width), height: Double(sz.height))
+      else { return }
+      if let pos = axPoint(node, kAXPositionAttribute) {
+        let key = "\(Int(pos.x.rounded())):\(Int(pos.y.rounded())):\(Int(sz.width.rounded())):\(Int(sz.height.rounded()))"
+        guard seenFrames.insert(key).inserted else { return }
+      }
+      all.append(node)
+      if currentRoleIsAssistant {
+        latestAssistant.append(node)
+      }
+    }
+
+    func walk(_ node: AXUIElement, depth: Int) {
+      guard visited < maxNodes, depth <= 32 else { return }
+      visited += 1
+      let role = axString(node, kAXRoleAttribute)
+      let title = axString(node, kAXTitleAttribute)
+      let desc = axString(node, kAXDescriptionAttribute)
+      let label = !title.isEmpty ? title : desc
+
+      if role == "AXHeading" {
+        if isUserHeading(label) {
+          currentRoleIsAssistant = false
+          latestAssistant.removeAll(keepingCapacity: true)
+          return
+        }
+        if isAssistantHeading(label) {
+          currentRoleIsAssistant = true
+          return
+        }
+      }
+
+      if role == kAXImageRole {
+        recordCandidate(node)
+        return
+      }
+
+      if role == kAXTextAreaRole || role == kAXTextFieldRole {
+        return
+      }
+
+      for child in axChildren(node) {
+        walk(child, depth: depth + 1)
+      }
+    }
+
+    walk(conversationGroup, depth: 0)
+    return (all, latestAssistant)
+  }
+
+  private func collectGeneratedImageCandidates(inArticles articles: [AXUIElement]) -> (
+    all: [AXUIElement], latestAssistant: [AXUIElement]
+  ) {
+    var all: [AXUIElement] = []
+    var latestAssistant: [AXUIElement] = []
+    var seenFrames: Set<String> = []
+    let userSenders: Set<String> = ["你", "you", "user", "我", "me"]
+
+    for article in articles {
+      let sender = axString(article, kAXTitleAttribute)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased()
+      let isUser = userSenders.contains(sender)
+      if isUser {
+        latestAssistant.removeAll(keepingCapacity: true)
+        continue
+      }
+      var visited = 0
+      func walk(_ node: AXUIElement, depth: Int) {
+        guard visited < 1200, depth <= 22 else { return }
+        visited += 1
+        let role = axString(node, kAXRoleAttribute)
+        if role == kAXImageRole {
+          guard let sz = axSize(node, kAXSizeAttribute),
+            Self.isGeneratedImageCandidate(width: Double(sz.width), height: Double(sz.height))
+          else { return }
+          if let pos = axPoint(node, kAXPositionAttribute) {
+            let key = "\(Int(pos.x.rounded())):\(Int(pos.y.rounded())):\(Int(sz.width.rounded())):\(Int(sz.height.rounded()))"
+            guard seenFrames.insert(key).inserted else { return }
+          }
+          all.append(node)
+          latestAssistant.append(node)
+          return
+        }
+        for child in axChildren(node) {
+          walk(child, depth: depth + 1)
+        }
+      }
+      walk(article, depth: 0)
+    }
+    return (all, latestAssistant)
+  }
+
+  private func findNearbyDownloadButton(for imageElement: AXUIElement, stopAt: AXUIElement)
+    -> AXUIElement?
+  {
+    var current: AXUIElement? = axParent(imageElement)
+    for _ in 0..<4 {
+      guard let container = current else { break }
+      if CFEqual(container, stopAt) { break }
+      var visited = 0
+      var found: AXUIElement?
+      func walk(_ node: AXUIElement, depth: Int) {
+        guard found == nil, visited < 80, depth <= 6 else { return }
+        visited += 1
+        let role = axString(node, kAXRoleAttribute)
+        if role == kAXButtonRole {
+          let title = axString(node, kAXTitleAttribute)
+          let desc = axString(node, kAXDescriptionAttribute)
+          let label = !title.isEmpty ? title : desc
+          if Self.isDownloadImageButtonLabel(label) && axBool(node, kAXEnabledAttribute) != false {
+            found = node
+            return
+          }
+        }
+        for child in axChildren(node) {
+          walk(child, depth: depth + 1)
+          if found != nil { return }
+        }
+      }
+      walk(container, depth: 0)
+      if let found { return found }
+      current = axParent(container)
+    }
+    return nil
+  }
+
+  private func snapshotDownloadsDirectory() -> [String: (size: Int64, mtime: Date)] {
+    let fm = FileManager.default
+    let downloadsURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+    guard
+      let urls = try? fm.contentsOfDirectory(
+        at: downloadsURL,
+        includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+        options: [.skipsHiddenFiles]
+      )
+    else {
+      return [:]
+    }
+    var snap: [String: (size: Int64, mtime: Date)] = [:]
+    for url in urls {
+      guard let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+        vals.isRegularFile == true
+      else { continue }
+      snap[url.lastPathComponent] = (
+        size: Int64(vals.fileSize ?? 0),
+        mtime: vals.contentModificationDate ?? .distantPast
+      )
+    }
+    return snap
+  }
+
+  private func tryCaptureViaNativeDownload(button: AXUIElement) -> (
+    pngData: Data, width: Int, height: Int
+  )? {
+    let fm = FileManager.default
+    let downloadsURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+    let before = snapshotDownloadsDirectory()
+    guard axPress(button, timeout: 1.2) else { return nil }
+
+    let allowedExts: Set<String> = ["png", "webp", "jpg", "jpeg"]
+    let tempExts: Set<String> = ["crdownload", "download", "part", "tmp"]
+    let deadline = dotUptime() + 8.0
+    var candidateURL: URL?
+    var lastSize: Int64 = -1
+    var stableCount = 0
+
+    while dotUptime() < deadline {
+      dotNap(0.25)
+      guard
+        let urls = try? fm.contentsOfDirectory(
+          at: downloadsURL,
+          includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+          options: [.skipsHiddenFiles]
+        )
+      else { continue }
+
+      if let locked = candidateURL {
+        if let vals = try? locked.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+          vals.isRegularFile == true
+        {
+          let curSize = Int64(vals.fileSize ?? 0)
+          if curSize > 0 && curSize == lastSize {
+            stableCount += 1
+            if stableCount >= 2 {
+              return Self.normalizeImageFileToPNG(url: locked)
+            }
+          } else {
+            lastSize = curSize
+            stableCount = 0
+          }
+        }
+        continue
+      }
+
+      for url in urls {
+        let name = url.lastPathComponent
+        let ext = url.pathExtension.lowercased()
+        if tempExts.contains(ext) || !allowedExts.contains(ext) { continue }
+        guard let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]),
+          vals.isRegularFile == true
+        else { continue }
+        let size = Int64(vals.fileSize ?? 0)
+        guard size > 0 else { continue }
+        let mtime = vals.contentModificationDate ?? .distantPast
+        if let prev = before[name], prev.mtime >= mtime && prev.size == size {
+          continue
+        }
+        candidateURL = url
+        lastSize = size
+        stableCount = 0
+        break
+      }
+    }
+
+    if let locked = candidateURL, lastSize > 0 {
+      return Self.normalizeImageFileToPNG(url: locked)
+    }
+    return nil
+  }
+
+  private func findMatchingWindowID(pid: pid_t, expectedBounds: CGRect) -> CGWindowID? {
+    guard
+      let list = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+      ) as? [[String: Any]]
+    else {
+      return nil
+    }
+    var bestID: CGWindowID?
+    var bestScore = Double.infinity
+    for w in list {
+      let layer = w[kCGWindowLayer as String] as? Int ?? -1
+      guard layer == 0 else { continue }
+      let ownerPID = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? 0
+      guard ownerPID == pid else { continue }
+      guard let rawID = w[kCGWindowNumber as String] as? NSNumber else { continue }
+      var rect = CGRect.zero
+      if let b = w[kCGWindowBounds as String] as? [String: Any] {
+        CGRectMakeWithDictionaryRepresentation(b as CFDictionary, &rect)
+      }
+      guard rect.width >= 120, rect.height >= 120 else { continue }
+      let delta =
+        abs(rect.origin.x - expectedBounds.origin.x)
+        + abs(rect.origin.y - expectedBounds.origin.y)
+        + abs(rect.width - expectedBounds.width)
+        + abs(rect.height - expectedBounds.height)
+      if delta < bestScore {
+        bestScore = delta
+        bestID = CGWindowID(rawID.uint32Value)
+      }
+    }
+    return bestID
+  }
+
+  private final class ScreenCaptureBox: @unchecked Sendable {
+    var image: CGImage?
+    var error: Error?
+  }
+
+  private func tryCaptureViaWindowCrop(windowID: CGWindowID, screenRect: CGRect) -> (
+    pngData: Data, width: Int, height: Int
+  )? {
+    let box = ScreenCaptureBox()
+    let semaphore = DispatchSemaphore(value: 0)
+
+    Task.detached {
+      do {
+        let content = try await SCShareableContent.excludingDesktopWindows(
+          false, onScreenWindowsOnly: true)
+        guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
+          semaphore.signal()
+          return
+        }
+        let winFrame = scWindow.frame
+        let intersected = screenRect.intersection(winFrame)
+        guard !intersected.isNull,
+          Self.isGeneratedImageCandidate(
+            width: Double(intersected.width), height: Double(intersected.height))
+        else {
+          semaphore.signal()
+          return
+        }
+        let localRect = CGRect(
+          x: intersected.origin.x - winFrame.origin.x,
+          y: intersected.origin.y - winFrame.origin.y,
+          width: intersected.width,
+          height: intersected.height
+        )
+        let scale: CGFloat = 2.0
+        let maxSide: CGFloat = 2560
+        let pixelScale = min(scale, maxSide / max(localRect.width, localRect.height))
+        let config = SCStreamConfiguration()
+        config.sourceRect = localRect
+        config.width = max(1, Int((localRect.width * pixelScale).rounded()))
+        config.height = max(1, Int((localRect.height * pixelScale).rounded()))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+
+        let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+        let image = try await SCScreenshotManager.captureImage(
+          contentFilter: filter, configuration: config)
+        box.image = image
+      } catch {
+        box.error = error
+      }
+      semaphore.signal()
+    }
+
+    guard semaphore.wait(timeout: .now() + 4.0) == .success,
+      let cgImage = box.image,
+      cgImage.width >= 64,
+      cgImage.height >= 64,
+      !Self.isMostlyUniformImage(cgImage),
+      let pngData = Self.encodeCGImageToPNG(cgImage)
+    else {
+      return nil
+    }
+    return (pngData, cgImage.width, cgImage.height)
+  }
+
+  private static func normalizeImageFileToPNG(url: URL) -> (
+    pngData: Data, width: Int, height: Int
+  )? {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+      let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil),
+      cgImage.width > 0,
+      cgImage.height > 0,
+      let pngData = encodeCGImageToPNG(cgImage)
+    else {
+      return nil
+    }
+    return (pngData, cgImage.width, cgImage.height)
+  }
+
+  private static func encodeCGImageToPNG(_ image: CGImage) -> Data? {
+    let data = NSMutableData()
+    guard
+      let dest = CGImageDestinationCreateWithData(
+        data, UTType.png.identifier as CFString, 1, nil)
+    else {
+      return nil
+    }
+    CGImageDestinationAddImage(dest, image, nil)
+    guard CGImageDestinationFinalize(dest) else {
+      return nil
+    }
+    return data as Data
+  }
+
+  private static func isMostlyUniformImage(_ image: CGImage) -> Bool {
+    let sampleW = 16
+    let sampleH = 16
+    var pixels = [UInt8](repeating: 0, count: sampleW * sampleH * 4)
+    guard
+      let ctx = CGContext(
+        data: &pixels,
+        width: sampleW,
+        height: sampleH,
+        bitsPerComponent: 8,
+        bytesPerRow: sampleW * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    else {
+      return false
+    }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+    let r0 = pixels[0]
+    let g0 = pixels[1]
+    let b0 = pixels[2]
+    let a0 = pixels[3]
+    var diffCount = 0
+    for i in 0..<(sampleW * sampleH) {
+      let base = i * 4
+      let dr = abs(Int(pixels[base]) - Int(r0))
+      let dg = abs(Int(pixels[base + 1]) - Int(g0))
+      let db = abs(Int(pixels[base + 2]) - Int(b0))
+      let da = abs(Int(pixels[base + 3]) - Int(a0))
+      if dr + dg + db + da > 12 {
+        diffCount += 1
+        if diffCount >= 4 {
+          return false
+        }
+      }
+    }
+    return true
+  }
+
+  private static func sanitizeImageFileToken(_ raw: String, fallback: String) -> String {
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+    let cleaned = raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
+    let str = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    return str.isEmpty ? fallback : String(str.prefix(64))
+  }
+
+  private static func nextCollisionSafeImageURL(in dir: URL, baseName: String, ext: String) -> URL {
+    let fm = FileManager.default
+    var candidate = dir.appendingPathComponent("\(baseName).\(ext)")
+    if !fm.fileExists(atPath: candidate.path) {
+      return candidate
+    }
+    for n in 2...999 {
+      candidate = dir.appendingPathComponent("\(baseName)-\(n).\(ext)")
+      if !fm.fileExists(atPath: candidate.path) {
+        return candidate
+      }
+    }
+    return dir.appendingPathComponent("\(baseName)-\(UUID().uuidString.prefix(8)).\(ext)")
   }
 
   // MARK: - Composer Input & Navigation Helpers

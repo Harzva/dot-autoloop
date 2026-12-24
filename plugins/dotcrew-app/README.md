@@ -33,8 +33,8 @@
 ### `v0.2.4` 核心升级（Dot 多气泡真闭环 · 对话内嵌活卡片 · 多实例锁定）
 - **Dot 异步多气泡真闭环等待**：实时检测 WebArea 内的输入指示（`正在输入` / `is typing` / `typing…` / `正在思考` / `thinking…` → `typing_indicator_active`），合并同一用户轮次下的连续助手气泡（`\n\n` 分隔并去重，回报 `bubble_count`），并在 `DotCrewScheduler` 中引入静默窗口（默认 `10s`）与短回执宽限期（默认 `28s`，如「收到，我先核对一下…」）持续更新 `partial_answer`；若最终汇报仍晚到，只读 `recover_answer` 可原子补全已 `done` 任务的正文（绝不重发）。同步修复 Dot 任务卡片误污染 `active_model` 与 ChatGPT 代码块 `//` 注释换行丢失问题；
 - **双 SEP-1865 MCP App 架构（`ui://dotcrew/card.html` + `ui://dotcrew/panel.html`）**：
-  - **`ui://dotcrew/card.html`**（`scrollable: false`、`prefersBorder: false`）：紧凑实时对话活卡片，**仅挂载于派单工具** `submit` 与 `followup`；运行期每 `2.5s` 自动调用 `dotcrew_ui_action(action: "job_status", job_id)` 轮询进度、流式展示多气泡正文与锁定别名、支持一键复制/展开、只读复核、两步取消与跳转总控台；只读/查询/取消工具（`health_check` / `usage_limits` / `list_jobs` / `status` / `result_by_id` / `recover_answer` / `cancel_job`）仅返回纯净结构化 JSON，**不弹出内嵌卡片**；本地 Web 控制台同步新增 `GET /card?job_id=...` 与 `GET /api/job?job_id=...`；
-  - **`ui://dotcrew/panel.html`**：`aux_pane` & `global` 双模观测台（`open_dotcrew_panel` / `cadence_audit`），Subagent 概览新增已锁定 Profile 徽章；Codex CLI / Claude Code 等非 UI 宿主继续优雅返回完整结构化 JSON；
+  - **`ui://dotcrew/card.html`**（`scrollable: false`、`prefersBorder: false`）：紧凑实时对话活卡片，**仅挂载于派单工具** `submit`、`followup` 与 `generate_image`；内置 Bot Studio 级进度环、三步流程条、分段进度条与 **4 套可切换皮肤**（`Studio` / `Kimi` / `紧凑胶囊` / `极客终端`，`set_card_skin` 持久化），运行期每 `1.2s` 自动调用 `dotcrew_ui_action(action: "job_status", job_id)` 轮询进度、流式展示多气泡正文与锁定别名、支持一键复制/展开、只读复核、两步取消与跳转总控台；只读/查询/取消工具（`health_check` / `usage_limits` / `list_jobs` / `status` / `result_by_id` / `recover_answer` / `cancel_job`）仅返回纯净结构化 JSON，**不弹出内嵌卡片**；本地 Web 控制台同步新增 `GET /card?job_id=...&skin=...` 与 `GET /api/job?job_id=...`；
+  - **`ui://dotcrew/panel.html`**：`aux_pane` & `global` 双模冷灰观测台（`open_dotcrew_panel` / `cadence_audit`），已与 `card.html` 统一 Bot Studio 深浅色系，Subagent 概览新增已锁定 Profile 徽章；Codex CLI / Claude Code 等非 UI 宿主继续优雅返回完整结构化 JSON；
 - **通用多实例 Profile 锁定（Multi-Instance Pinning）**：支持多隔离 `ChatGPT.app` 实例并存场景，通过 `dotcrew instances`、`dotcrew pin <profile_or_pid> --alias <name> [--user-data-dir PATH]`、`dotcrew unpin` 与环境变量 `DOTCREW_TARGET_PROFILE` 跨重启精准路由目标实例，菜单栏与设置页实时显示锁定状态并支持一键解除锁定；
 - **单任务账号血缘记录（Per-Job Account Provenance）**：每条新任务在入队与派发时将当时的 `target_profile` / `target_alias` 持久化写入 `queue.sqlite`，多账号任务保留在同一个统一队列面板内，通过克制的来源标签与可选账号筛选器清晰区分（历史旧记录保持未标注，绝不拿当前全局锁定账号回填伪造）；
 - **延续 `v0.2.3` 丝滑底座**：保留派单后台自动唤醒 + 零闪烁 `AXValue` 优先直写、平静待机零术语 UI、一键唤醒/授权/清理历史、内置 LaunchAgent 常驻（`dotcrew autostart on|off|status`）与免费 `GPT-6.2 Sol (Instant)` 快道，验收报告见 [v0.2.4](docs/LIVE-TEST-REPORT-v0.2.4.md) 与 [v0.2.1](docs/LIVE-TEST-REPORT-v0.2.1.md)。
@@ -71,9 +71,9 @@
 
 ### 4. 双 SEP-1865 MCP App 架构（对话内嵌活卡片 + 总控台）+ Codex JSON 优雅降级
 - 纯净 JSON-RPC 2.0 Stdio MCP（[MCPServer.swift](Sources/DotCrewCore/MCPServer.swift)，`serverInfo: { name: "dotcrew", version: "0.2.4" }`），不监听网络端口，stdout 严格零杂音。
-- 同时宣告 `capabilities.resources`（**2 个资源**）与 `capabilities.tools`（**12 个工具**）：
-  - **`ui://dotcrew/card.html`（对话内嵌活卡片）**：MIME `text/html;profile=mcp-app`，`_meta.com.google.antigravity/ui.scrollable = false`、`_meta.ui.prefersBorder = false`，**仅绑定到派单工具 `submit` 与 `followup`**；运行中每 `2.5s` 自动调用 `dotcrew_ui_action(action: "job_status", job_id)` 轮询进度、流式展示多气泡进展与已锁定别名，支持展开/一键复制正文、只读复核、两步确认取消与点击「打开总控台」调用 `open_dotcrew_panel({})`；其余只读/查询/取消工具不绑定 `_meta.ui`（纯 JSON 返回）；
-  - **`ui://dotcrew/panel.html`（双模总控观测台）**：MIME `text/html;profile=mcp-app`，绑定到 `open_dotcrew_panel`（`aux_pane` 侧栏 + `global` 全局入口）与 `cadence_audit`，Subagent 视图同步展示已锁定 Profile 徽章；
+- 同时宣告 `capabilities.resources`（**2 个资源**）与 `capabilities.tools`（**13 个工具**）：
+  - **`ui://dotcrew/card.html`（对话内嵌活卡片）**：MIME `text/html;profile=mcp-app`，`_meta.com.google.antigravity/ui.scrollable = false`、`_meta.ui.prefersBorder = false`，**仅绑定到派单工具 `submit`、`followup` 与 `generate_image`**；支持 `Studio` / `Kimi` / `紧凑胶囊` / `极客终端` 4 套皮肤（经 `set_card_skin` 持久化）、进度环/三步条与 `1.2s` 实时轮询 `dotcrew_ui_action(action: "job_status", job_id)`，流式展示多气泡进展与已锁定别名，支持展开/一键复制正文、只读复核、两步确认取消与点击「打开总控台」调用 `open_dotcrew_panel({})`；其余只读/查询/取消工具不绑定 `_meta.ui`（纯 JSON 返回）；
+  - **`ui://dotcrew/panel.html`（双模冷灰总控观测台）**：MIME `text/html;profile=mcp-app`，统一 Bot Studio 深浅视觉系统，绑定到 `open_dotcrew_panel`（`aux_pane` 侧栏 + `global` 全局入口）与 `cadence_audit`，Subagent 视图同步展示已锁定 Profile 徽章；
   - **Codex CLI / Claude Code / 通用 stdio 宿主**：自动忽略 UI 渲染元数据，直接获得完整结构化 JSON 负载（含 `view_mode`、`target_profile`、`target_alias`、`bubble_count`、`typing_indicator_active` 等），无报错、无功能缺失。
 
 | MCP 工具 | 用途 | 绑定 MCP App 资源 / 备注 |
@@ -84,7 +84,8 @@
 | `submit` | 提交新任务到 Dot / ChatGPT 模式（最小化时自动唤醒，支持 Dot 多气泡等待、免费 `gpt-6.2-sol`、`allow_free_fallback` 与可选 `attachments` 最多 5 个本地图片/PDF），返回 `job_id` 与 `watch_command` | `ui://dotcrew/card.html`（内嵌活卡片） |
 | `followup` | 在已完成任务的同一会话中继续追问（支持可选 `attachments` 最多 5 个本地图片/PDF） | `ui://dotcrew/card.html`（内嵌活卡片） |
 | `status` | 查看任务当前状态、`bubble_count` 与 `client_action` | 纯 JSON（无内嵌卡片 · 只读） |
-| `result_by_id` | 读取已核验完整结果或 `partial_answer`（`incomplete: true`） | 纯 JSON（无内嵌卡片 · 只读） |
+| `generate_image` | 调用 ChatGPT 生图（默认 `mode="chatgpt"` 省 Dot 额度，支持 `aspect_ratio`、最多 5 个参考附件与可选 `output_dir` 副本；绝不把 `output_dir` 发给 ChatGPT） | `ui://dotcrew/card.html`（内嵌活卡片） |
+| `result_by_id` | 读取已核验完整结果或 `partial_answer`（`incomplete: true`）；生图任务支持 `image_mode="file"\|"preview"\|"inline"\|"none"` | 纯 JSON（无内嵌卡片 · 只读） |
 | `recover_answer` | 对 `unconfirmed` 或晚到多气泡的 `done` Dot 任务做只读补取/补全（绝不重发） | 纯 JSON（无内嵌卡片 · 只读） |
 | `cancel_job` | 取消排队中或运行中的任务（保留 `partial_answer`） | 纯 JSON（无内嵌卡片） |
 | `usage_limits` | 读取缓存或实时额度横幅、可用模型与已锁模型 | 纯 JSON（无内嵌卡片 · 支持 `--refresh`） |
@@ -169,7 +170,7 @@ bash scripts/build-app.sh --check-only --scratch-path /tmp/dotcrew-build
    - LaunchAgent 后台常驻与开机自启：`dotcrew autostart <on|off|status> [--port 3858] [--report FILE] [--json]`（写入 `~/Library/LaunchAgents/io.github.harzva.dotcrew.web.plist`，保持 `http://127.0.0.1:3858` 开机常驻，也可在设置 → `运行与后台` 一键开关）
    - 本地 Web 控制台与内嵌卡预览：`dotcrew web [--port 3858] [--mode autoloop|subagent] [--open]`（仅绑定 `127.0.0.1`，提供 `/` 总控台、`/card?job_id=...` 活卡片视图与防跨站 `Origin` 校验的 `/api/dashboard`、`/api/job`、`/api/action` 接口；`dotcrew card-preview --out <PATH> [--state done|running]` 可导出独立离线卡片 HTML 快照）
    - GUI 启动参数：`DotCrew --autoloop`（直接打开 AutoLoop 复盘视图）、`DotCrew --subagent`（直接打开 Subagent 控制台视图）、`DotCrew --observatory`、`DotCrew --settings`、`DotCrew --background`（仅菜单栏常驻）
-   - 队列命令：`dotcrew submit [--sol | --allow-free-fallback] [--attach <path>]...` / `followup [--attach <path>]...` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `web` / `autostart` / `instances` / `pin` / `unpin` / `mcp`
+   - 队列命令：`dotcrew submit [--sol | --allow-free-fallback] [--attach <path>]...` / `followup [--attach <path>]...` / `generate-image [--aspect-ratio 16:9] [--output-dir <dir>] [--attach <path>]...` / `status` / `result` / `watch` / `recover` / `cancel` / `history` / `daemon` / `web` / `autostart` / `instances` / `pin` / `unpin` / `mcp`
    - 附件约束（与 `gemini_worker` 对齐）：最多 **5** 个本地文件（`png` / `jpg` / `jpeg` / `webp` / `gif` / `pdf`，单文件 ≤ **25 MB**，`--attachment` 为 `--attach` 别名）；入队前 fail-fast 校验（`invalid_attachment`，拒绝符号链接、缺失/空/目录/不可读文件与敏感文件名），去重保序；粘贴失败直接报错（`attachment_attach_failed`），**绝不静默丢弃附件改为纯文本发送**。
    - `dotcrew install-cli`：建立 `~/.local/bin/dotcrew` 软链
    - `dotcrew sync-skills [--target DIR]`：同步内置 `SKILL.md` 到本机 Agent 技能目录
@@ -218,4 +219,5 @@ claude mcp add --transport stdio dotcrew -- /Applications/DotCrew.app/Contents/M
 - **不绕过登录、验证码或付费额度墙**：遇到 `升级订阅以继续`、`你的使用额度已用尽` 或登录态失效时立即快速失败并如实回报。
 - **不擅自清草稿**：检测到输入框已有未发送草稿时返回 `draft_present` 与 `client_action: "ask_user_before_clear_blocker"`。
 - **绝不重发 `unconfirmed`**：越过发送提交点后的不确定任务仅允许只读 `recover_answer`，绝不自动重发。
+- **双向闭环防递归（`Dot <-> AGY` · `DOTCREW_SUBAGENT=1`）**：当 Dot 通过 `agy -p` / `agy-subagent` / `agy acp` 反向拉起子 `agy` 会话时注入 `DOTCREW_SUBAGENT=1`（支持 `1` / `true` / `yes` / `on`），`submit` / `followup` / `generate_image` 会立即快拒返回 `recursion_blocked`（零写库、零 AX 调用），只读查询不受影响。
 - **外部输出视为不可信文本**：Dot / ChatGPT 返回内容在执行本机命令或改动代码前仍须由主 Agent 或人工复核。

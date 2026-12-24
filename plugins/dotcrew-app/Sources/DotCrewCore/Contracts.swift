@@ -514,6 +514,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
   public let pidHint: Int32?
   public let allowFreeFallback: Bool
   public let attachments: [String]?
+  public let expectImage: Bool?
+  public let aspectRatio: String?
+  public let outputDir: String?
 
   public init(
     prompt: String,
@@ -526,7 +529,10 @@ public struct JobRequest: Codable, Equatable, Sendable {
     windowTitleHint: String? = nil,
     pidHint: Int32? = nil,
     allowFreeFallback: Bool = false,
-    attachments: [String]? = nil
+    attachments: [String]? = nil,
+    expectImage: Bool? = nil,
+    aspectRatio: String? = nil,
+    outputDir: String? = nil
   ) {
     self.prompt = prompt
     self.mode = mode
@@ -539,6 +545,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
     self.pidHint = pidHint
     self.allowFreeFallback = allowFreeFallback
     self.attachments = (attachments?.isEmpty == true) ? nil : attachments
+    self.expectImage = expectImage
+    self.aspectRatio = aspectRatio
+    self.outputDir = outputDir
   }
 
   public init(from decoder: Decoder) throws {
@@ -556,6 +565,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
       try container.decodeIfPresent(Bool.self, forKey: .allowFreeFallback) ?? false
     let decodedAttachments = try container.decodeIfPresent([String].self, forKey: .attachments)
     self.attachments = (decodedAttachments?.isEmpty == true) ? nil : decodedAttachments
+    self.expectImage = try container.decodeIfPresent(Bool.self, forKey: .expectImage)
+    self.aspectRatio = try container.decodeIfPresent(String.self, forKey: .aspectRatio)
+    self.outputDir = try container.decodeIfPresent(String.self, forKey: .outputDir)
   }
 
   public var attachmentCount: Int {
@@ -578,7 +590,10 @@ public struct JobRequest: Codable, Equatable, Sendable {
       windowTitleHint: windowTitleHint,
       pidHint: pidHint,
       allowFreeFallback: allowFreeFallback,
-      attachments: attachments
+      attachments: attachments,
+      expectImage: expectImage,
+      aspectRatio: aspectRatio,
+      outputDir: outputDir
     )
   }
 
@@ -601,6 +616,9 @@ public struct JobRequest: Codable, Equatable, Sendable {
     case pidHint = "pid_hint"
     case allowFreeFallback = "allow_free_fallback"
     case attachments
+    case expectImage = "expect_image"
+    case aspectRatio = "aspect_ratio"
+    case outputDir = "output_dir"
   }
 }
 
@@ -825,6 +843,13 @@ public enum DotAttachmentValidator {
     }
 
     let ext = standardizedURL.pathExtension.lowercased()
+    if ext.isEmpty {
+      throw DotProblem(
+        errorCode,
+        message: "Attachment has no file extension; allowed: png, jpg, jpeg, webp, gif, pdf.",
+        details: ["ext": ""]
+      )
+    }
     guard allowedExtensions.contains(ext), let mimeType = mimeTypesByExtension[ext] else {
       throw DotProblem(
         errorCode,
@@ -915,6 +940,250 @@ public enum DotAttachmentValidator {
   }
 }
 
+// MARK: - Generated Image Contracts & Validation
+
+public struct DotGeneratedImage: Codable, Equatable, Hashable, Sendable {
+  public let path: String
+  public let filename: String
+  public let mimeType: String
+  public let width: Int
+  public let height: Int
+  public let sizeBytes: Int64
+  public let sha256: String
+  public let captureSource: String
+  public let copiedTo: String?
+
+  public init(
+    path: String,
+    filename: String,
+    mimeType: String = "image/png",
+    width: Int,
+    height: Int,
+    sizeBytes: Int64,
+    sha256: String,
+    captureSource: String,
+    copiedTo: String? = nil
+  ) {
+    self.path = path
+    self.filename = filename
+    self.mimeType = mimeType
+    self.width = width
+    self.height = height
+    self.sizeBytes = sizeBytes
+    self.sha256 = sha256
+    self.captureSource = captureSource
+    self.copiedTo = copiedTo
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.path = try c.decode(String.self, forKey: .path)
+    self.filename = try c.decode(String.self, forKey: .filename)
+    self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "image/png"
+    self.width = try c.decode(Int.self, forKey: .width)
+    self.height = try c.decode(Int.self, forKey: .height)
+    self.sizeBytes = try c.decode(Int64.self, forKey: .sizeBytes)
+    self.sha256 = try c.decode(String.self, forKey: .sha256)
+    self.captureSource = try c.decode(String.self, forKey: .captureSource)
+    self.copiedTo = try c.decodeIfPresent(String.self, forKey: .copiedTo)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case path
+    case filename
+    case mimeType = "mime_type"
+    case width
+    case height
+    case sizeBytes = "size_bytes"
+    case sha256
+    case captureSource = "capture_source"
+    case copiedTo = "copied_to"
+  }
+}
+
+public enum DotImageContractValidator {
+  public static let aspectRatioErrorCode = "invalid_aspect_ratio"
+  public static let outputDirErrorCode = "invalid_output_dir"
+  public static let aspectRatioPattern = "^[1-9][0-9]{0,2}:[1-9][0-9]{0,2}$"
+
+  private static let macOSSystemRootSymlinks: [String: String] = [
+    "/var": "private/var",
+    "/tmp": "private/tmp",
+    "/etc": "private/etc",
+  ]
+
+  private static let sensitiveDirPrefixes: [String] = [
+    "/system",
+    "/etc",
+    "/private/etc",
+  ]
+
+  private static let sensitiveDirSubstrings: [String] = [
+    "/.ssh",
+    "library/keychains",
+    "/.gnupg",
+    "/.aws",
+    "/.config/gcloud",
+  ]
+
+  private static let sensitiveDirComponents: Set<String> = [
+    ".ssh",
+    "keychains",
+    ".gnupg",
+    ".aws",
+  ]
+
+  public static func validateAspectRatio(_ raw: String?) throws -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    guard let range = trimmed.range(of: aspectRatioPattern, options: .regularExpression),
+      range.lowerBound == trimmed.startIndex && range.upperBound == trimmed.endIndex
+    else {
+      throw DotProblem(
+        aspectRatioErrorCode,
+        message: "Invalid aspect_ratio '\(trimmed)'; expected W:H like 1:1, 16:9, or 4:3.",
+        details: ["aspect_ratio": trimmed]
+      )
+    }
+    return trimmed
+  }
+
+  public static func validateOutputDir(_ raw: String?) throws -> String? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+      return nil
+    }
+    guard !trimmed.contains("\0") else {
+      throw DotProblem(outputDirErrorCode, message: "output_dir contains an invalid NUL byte.")
+    }
+    guard trimmed.hasPrefix("/") || trimmed == "~" || trimmed.hasPrefix("~/") else {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir must be an absolute path or start with '~/': \(trimmed)"
+      )
+    }
+
+    let expanded = (trimmed as NSString).expandingTildeInPath
+    guard expanded.hasPrefix("/") else {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir failed to resolve to an absolute path: \(trimmed)"
+      )
+    }
+
+    let standardizedURL = URL(fileURLWithPath: expanded).standardizedFileURL
+    let standardizedPath = standardizedURL.path
+
+    // Check sensitivity before filesystem probing so restricted paths are never stat'd.
+    if let matched = firstSensitiveDirMatch(in: expanded)
+      ?? firstSensitiveDirMatch(in: standardizedPath)
+    {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir rejected by sensitivity filter ('\(matched)'): \(standardizedURL.lastPathComponent)",
+        details: ["matched_rule": matched]
+      )
+    }
+
+    try rejectSymlinks(in: standardizedPath)
+
+    var st = stat()
+    guard lstat(standardizedPath, &st) == 0 else {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir does not exist or cannot be inspected: \(standardizedPath)"
+      )
+    }
+
+    let fileType = st.st_mode & S_IFMT
+    if fileType == S_IFLNK {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "Symlink output_dir is not allowed: \(standardizedURL.lastPathComponent)"
+      )
+    }
+    guard fileType == S_IFDIR else {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir is not a directory: \(standardizedURL.lastPathComponent)"
+      )
+    }
+
+    guard access(standardizedPath, W_OK | X_OK) == 0 else {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir is not writable: \(standardizedURL.lastPathComponent)"
+      )
+    }
+
+    let canonicalPath = standardizedURL.resolvingSymlinksInPath().standardizedFileURL.path
+    if let matched = firstSensitiveDirMatch(in: canonicalPath) {
+      throw DotProblem(
+        outputDirErrorCode,
+        message: "output_dir rejected by sensitivity filter ('\(matched)'): \(standardizedURL.lastPathComponent)",
+        details: ["matched_rule": matched]
+      )
+    }
+    return canonicalPath
+  }
+
+  private static func firstSensitiveDirMatch(in path: String) -> String? {
+    let lower = path.lowercased()
+    for prefix in sensitiveDirPrefixes {
+      if lower == prefix || lower.hasPrefix(prefix + "/") {
+        return prefix
+      }
+    }
+    for sub in sensitiveDirSubstrings {
+      if lower == sub || lower.contains(sub + "/") || lower.hasSuffix(sub) {
+        return sub
+      }
+    }
+    let components = lower.split(separator: "/").map(String.init)
+    for comp in components {
+      if sensitiveDirComponents.contains(comp) {
+        return comp
+      }
+    }
+    return nil
+  }
+
+  private static func rejectSymlinks(in absolutePath: String) throws {
+    let components = (absolutePath as NSString).pathComponents
+    var current = ""
+    for comp in components {
+      if comp == "/" {
+        current = "/"
+        continue
+      }
+      current = current == "/" ? "/\(comp)" : "\(current)/\(comp)"
+      var st = stat()
+      if lstat(current, &st) != 0 {
+        return
+      }
+      if (st.st_mode & S_IFMT) == S_IFLNK {
+        if let expectedTarget = macOSSystemRootSymlinks[current],
+          readSymlinkTarget(current) == expectedTarget
+        {
+          continue
+        }
+        throw DotProblem(
+          outputDirErrorCode,
+          message: "Symlinks are not allowed in output_dir paths: \((current as NSString).lastPathComponent)"
+        )
+      }
+    }
+  }
+
+  private static func readSymlinkTarget(_ path: String) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let len = readlink(path, &buffer, buffer.count - 1)
+    guard len > 0 else { return nil }
+    buffer[len] = 0
+    return String(cString: buffer)
+  }
+}
+
 public struct JobRecord: Codable, Equatable, Sendable {
   public let id: String
   public let created: Double
@@ -938,6 +1207,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
   public let commitPointAt: Double?
   public let targetProfile: String?
   public let targetAlias: String?
+  public let generatedImages: [DotGeneratedImage]?
+  public let imageError: String?
 
   public init(
     id: String,
@@ -961,7 +1232,9 @@ public struct JobRecord: Codable, Equatable, Sendable {
     waitReason: String? = nil,
     commitPointAt: Double? = nil,
     targetProfile: String? = nil,
-    targetAlias: String? = nil
+    targetAlias: String? = nil,
+    generatedImages: [DotGeneratedImage]? = nil,
+    imageError: String? = nil
   ) {
     self.id = id
     self.created = created
@@ -985,6 +1258,8 @@ public struct JobRecord: Codable, Equatable, Sendable {
     self.commitPointAt = commitPointAt
     self.targetProfile = targetProfile
     self.targetAlias = targetAlias
+    self.generatedImages = (generatedImages?.isEmpty == true) ? nil : generatedImages
+    self.imageError = imageError
   }
 
   public init(from decoder: Decoder) throws {
@@ -1011,6 +1286,9 @@ public struct JobRecord: Codable, Equatable, Sendable {
     self.commitPointAt = try c.decodeIfPresent(Double.self, forKey: .commitPointAt)
     self.targetProfile = try c.decodeIfPresent(String.self, forKey: .targetProfile)
     self.targetAlias = try c.decodeIfPresent(String.self, forKey: .targetAlias)
+    let decodedImages = try c.decodeIfPresent([DotGeneratedImage].self, forKey: .generatedImages)
+    self.generatedImages = (decodedImages?.isEmpty == true) ? nil : decodedImages
+    self.imageError = try c.decodeIfPresent(String.self, forKey: .imageError)
   }
 
   public var attachmentCount: Int {
@@ -1053,12 +1331,27 @@ public struct JobRecord: Codable, Equatable, Sendable {
     case commitPointAt = "commit_point_at"
     case targetProfile = "target_profile"
     case targetAlias = "target_alias"
+    case generatedImages = "images"
+    case imageError = "image_error"
   }
 }
 
 // MARK: - Settings, Ready & Prune Reports
 
 public struct DotCrewSettings: Codable, Equatable, Sendable {
+  public static let defaultCardSkin = "studio"
+  public static let validCardSkins: [String] = ["studio", "kimi", "rail", "terminal"]
+  private static let validCardSkinSet: Set<String> = Set(validCardSkins)
+
+  public static func normalizeCardSkin(_ raw: String?) -> String {
+    guard let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+      validCardSkinSet.contains(normalized)
+    else {
+      return defaultCardSkin
+    }
+    return normalized
+  }
+
   public var defaultMode: DotMode
   public var defaultModel: String?
   public var defaultTimeoutSec: Int
@@ -1071,6 +1364,7 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
   public var targetProfile: String?
   public var targetProfileAlias: String?
   public var targetUserDataDir: String?
+  public var cardSkin: String?
 
   public init(
     defaultMode: DotMode = .dot,
@@ -1084,7 +1378,8 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     planPaths: [String] = [],
     targetProfile: String? = nil,
     targetProfileAlias: String? = nil,
-    targetUserDataDir: String? = nil
+    targetUserDataDir: String? = nil,
+    cardSkin: String? = nil
   ) {
     self.defaultMode = defaultMode
     self.defaultModel = defaultModel
@@ -1098,6 +1393,7 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     self.targetProfile = targetProfile
     self.targetProfileAlias = targetProfileAlias
     self.targetUserDataDir = targetUserDataDir
+    self.cardSkin = cardSkin
   }
 
   public static let `default` = DotCrewSettings()
@@ -1116,6 +1412,7 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     self.targetProfile = try container.decodeIfPresent(String.self, forKey: .targetProfile)
     self.targetProfileAlias = try container.decodeIfPresent(String.self, forKey: .targetProfileAlias)
     self.targetUserDataDir = try container.decodeIfPresent(String.self, forKey: .targetUserDataDir)
+    self.cardSkin = try container.decodeIfPresent(String.self, forKey: .cardSkin)
   }
 
   public static func load(from url: URL = DotCrewPaths.settingsJSON) -> DotCrewSettings {
@@ -1155,6 +1452,7 @@ public struct DotCrewSettings: Codable, Equatable, Sendable {
     case targetProfile = "target_profile"
     case targetProfileAlias = "target_profile_alias"
     case targetUserDataDir = "target_user_data_dir"
+    case cardSkin = "card_skin"
   }
 }
 
@@ -1996,6 +2294,7 @@ public struct DotSendResult: Codable, Equatable, Sendable {
   public let actualModel: String?
   public let baselineMessageCount: Int
   public let baselineLastText: String?
+  public let baselineImageCount: Int
   public let sentAt: Double
 
   public init(
@@ -2003,13 +2302,25 @@ public struct DotSendResult: Codable, Equatable, Sendable {
     actualModel: String? = nil,
     baselineMessageCount: Int = 0,
     baselineLastText: String? = nil,
+    baselineImageCount: Int = 0,
     sentAt: Double = Date().timeIntervalSince1970
   ) {
     self.conversation = conversation
     self.actualModel = actualModel
     self.baselineMessageCount = baselineMessageCount
     self.baselineLastText = baselineLastText
+    self.baselineImageCount = baselineImageCount
     self.sentAt = sentAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.conversation = try c.decodeIfPresent(String.self, forKey: .conversation)
+    self.actualModel = try c.decodeIfPresent(String.self, forKey: .actualModel)
+    self.baselineMessageCount = try c.decodeIfPresent(Int.self, forKey: .baselineMessageCount) ?? 0
+    self.baselineLastText = try c.decodeIfPresent(String.self, forKey: .baselineLastText)
+    self.baselineImageCount = try c.decodeIfPresent(Int.self, forKey: .baselineImageCount) ?? 0
+    self.sentAt = try c.decodeIfPresent(Double.self, forKey: .sentAt) ?? Date().timeIntervalSince1970
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -2017,6 +2328,7 @@ public struct DotSendResult: Codable, Equatable, Sendable {
     case actualModel = "actual_model"
     case baselineMessageCount = "baseline_message_count"
     case baselineLastText = "baseline_last_text"
+    case baselineImageCount = "baseline_image_count"
     case sentAt = "sent_at"
   }
 }

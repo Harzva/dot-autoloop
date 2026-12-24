@@ -89,7 +89,8 @@ public enum MCPAppUI {
   /// Handles MCP `resources/read` for both `ui://dotcrew/panel.html` and `ui://dotcrew/card.html`.
   public static func readResource(
     uri: String,
-    version: String = DotCrewInfo.version
+    version: String = DotCrewInfo.version,
+    initialSkin: String = DotCrewSettings.defaultCardSkin
   ) throws -> [String: Any] {
     switch uri {
     case panelURI:
@@ -114,7 +115,12 @@ public enum MCPAppUI {
           [
             "uri": cardURI,
             "mimeType": mimeType,
-            "text": renderInlineCardHTML(version: version, initialPayloadJSON: nil, webAPI: false),
+            "text": renderInlineCardHTML(
+              version: version,
+              initialPayloadJSON: nil,
+              webAPI: false,
+              initialSkin: initialSkin
+            ),
             "_meta": [
               "ui": [
                 "prefersBorder": false,
@@ -185,12 +191,15 @@ public enum MCPAppUI {
   public static func renderInlineCardHTML(
     version: String = DotCrewInfo.version,
     initialPayloadJSON: String? = nil,
-    webAPI: Bool = false
+    webAPI: Bool = false,
+    initialSkin: String = DotCrewSettings.defaultCardSkin
   ) -> String {
     let safeVersion = escapeJSString(version)
+    let normalizedSkin = DotCrewSettings.normalizeCardSkin(initialSkin)
     var bootstrapLines: [String] = [
       "window.__DOTCREW_VERSION__ = \"\(safeVersion)\";",
       "window.__DOTCREW_WEB_API__ = \(webAPI ? "true" : "false");",
+      "window.__DOTCREW_INITIAL_SKIN__ = \"\(normalizedSkin)\";",
     ]
     if let raw = initialPayloadJSON?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
       bootstrapLines.append("window.__DOTCREW_STANDALONE__ = true;")
@@ -199,7 +208,10 @@ public enum MCPAppUI {
       bootstrapLines.append("window.__DOTCREW_STANDALONE__ = false;")
     }
     let injection = bootstrapLines.joined(separator: "\n")
-    return cardTemplate.replacingOccurrences(of: "/*__DOTCREW_CARD_BOOTSTRAP__*/", with: injection)
+    return cardTemplate
+      .replacingOccurrences(of: "<html lang=\"zh-CN\">", with: "<html lang=\"zh-CN\" data-skin=\"\(normalizedSkin)\">")
+      .replacingOccurrences(of: "/*__DOTCREW_CARD_INITIAL_SKIN__*/", with: normalizedSkin)
+      .replacingOccurrences(of: "/*__DOTCREW_CARD_BOOTSTRAP__*/", with: injection)
   }
 
   /// Convenience overload encoding any `Encodable` Subagent response (e.g. `DotJobResponse`,
@@ -207,7 +219,8 @@ public enum MCPAppUI {
   public static func renderInlineCardHTML<T: Encodable>(
     version: String = DotCrewInfo.version,
     payload: T,
-    webAPI: Bool = false
+    webAPI: Bool = false,
+    initialSkin: String = DotCrewSettings.defaultCardSkin
   ) throws -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -216,7 +229,8 @@ public enum MCPAppUI {
     return renderInlineCardHTML(
       version: version,
       initialPayloadJSON: json,
-      webAPI: webAPI
+      webAPI: webAPI,
+      initialSkin: initialSkin
     )
   }
 
@@ -245,33 +259,38 @@ public enum MCPAppUI {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>DotCrew · 持续时长与轮次复盘</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23FAF8F4'/%3E%3Ccircle cx='11' cy='16' r='4.5' fill='%232C547E'/%3E%3Ccircle cx='21' cy='16' r='4.5' fill='%23A64222'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151920'/%3E%3Ccircle cx='11.5' cy='16' r='4.2' fill='%238c9bea'/%3E%3Ccircle cx='20.5' cy='16' r='4.2' fill='%23df7a58'/%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: light dark;
-  --bg-page: #FAF8F4;
-  --bg-surface: #F3EFE9;
-  --bg-surface-hover: #EAE4DB;
-  --bg-surface-selected: #E4DCD1;
-  --bg-night-band: #F4F0E9;
-  --ink-primary: #1F1C19;
-  --ink-body: #4F4A44;
-  --ink-muted: #6E6963;
-  --hairline: #E3DDD4;
-  --hairline-strong: #C9C1B5;
-  --terracotta: #A64222;
-  --terracotta-tint: #F4E6DF;
-  --slate: #2C547E;
-  --slate-tint: #E7EEF5;
-  --stone: #6E635B;
-  --stone-soft: #968B82;
-  --amber: #8A5A00;
-  --amber-tint: #F5ECD8;
-  --crimson: #A33131;
-  --crimson-tint: #F6E4E4;
-  --cta-bg: #1F1C19;
-  --cta-ink: #FAF8F4;
-  --focus: #A64222;
+  --bg-page: #f4f6f9;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #eef1f5;
+  --bg-surface-selected: #e8edf4;
+  --bg-night-band: #eef1f5;
+  --ink-primary: #171a21;
+  --ink-body: #4b5565;
+  --ink-muted: #697487;
+  --hairline: rgba(15, 23, 42, 0.11);
+  --hairline-strong: rgba(15, 23, 42, 0.2);
+  --accent: #4169d8;
+  --accent-soft: rgba(65, 105, 216, 0.11);
+  --accent-hover: rgba(65, 105, 216, 0.18);
+  --terracotta: #a64222;
+  --terracotta-tint: rgba(166, 66, 34, 0.1);
+  --slate: #4169d8;
+  --slate-tint: rgba(65, 105, 216, 0.1);
+  --stone: #5b6575;
+  --stone-soft: #858fa1;
+  --amber: #8b5207;
+  --amber-tint: rgba(217, 119, 6, 0.1);
+  --crimson: #b4232d;
+  --crimson-tint: rgba(220, 38, 38, 0.09);
+  --cta-bg: rgba(65, 105, 216, 0.12);
+  --cta-ink: #2c4fb3;
+  --danger-cta-bg: #b4232d;
+  --danger-cta-ink: #ffffff;
+  --focus: #4169d8;
   --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif);
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
 }
@@ -286,57 +305,67 @@ public enum MCPAppUI {
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg-page: #141312;
-    --bg-surface: #1F1D1B;
-    --bg-surface-hover: #2A2724;
-    --bg-surface-selected: #34302C;
-    --bg-night-band: #1B1917;
-    --ink-primary: #EFECE6;
-    --ink-body: #C9C3B9;
-    --ink-muted: #A6A097;
-    --hairline: #2E2A26;
-    --hairline-strong: #4A443D;
-    --terracotta: #DF7A58;
-    --terracotta-tint: #2F201B;
-    --slate: #78A9DB;
-    --slate-tint: #1B2530;
-    --stone: #A59A90;
-    --stone-soft: #7E746B;
-    --amber: #E0A83E;
-    --amber-tint: #2D2516;
-    --crimson: #E37070;
-    --crimson-tint: #2E1B1B;
-    --cta-bg: #EFECE6;
-    --cta-ink: #141312;
-    --focus: #DF7A58;
+    --bg-page: #0e1117;
+    --bg-surface: #151920;
+    --bg-surface-hover: #1b2029;
+    --bg-surface-selected: #222834;
+    --bg-night-band: #13171f;
+    --ink-primary: #f0f2f7;
+    --ink-body: #b9c0cd;
+    --ink-muted: #858fa1;
+    --hairline: rgba(225, 232, 255, 0.09);
+    --hairline-strong: rgba(225, 232, 255, 0.17);
+    --accent: #8c9bea;
+    --accent-soft: rgba(140, 155, 234, 0.14);
+    --accent-hover: rgba(140, 155, 234, 0.22);
+    --terracotta: #df7a58;
+    --terracotta-tint: rgba(223, 122, 88, 0.14);
+    --slate: #7aa2f7;
+    --slate-tint: rgba(122, 162, 247, 0.13);
+    --stone: #9aa4b5;
+    --stone-soft: #6e788a;
+    --amber: #e8c76b;
+    --amber-tint: rgba(251, 191, 36, 0.11);
+    --crimson: #f19aa5;
+    --crimson-tint: rgba(248, 113, 113, 0.11);
+    --cta-bg: rgba(140, 155, 234, 0.16);
+    --cta-ink: #c7d0f9;
+    --danger-cta-bg: #d95a67;
+    --danger-cta-ink: #0e1117;
+    --focus: #8c9bea;
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-page: #141312;
-  --bg-surface: #1F1D1B;
-  --bg-surface-hover: #2A2724;
-  --bg-surface-selected: #34302C;
-  --bg-night-band: #1B1917;
-  --ink-primary: #EFECE6;
-  --ink-body: #C9C3B9;
-  --ink-muted: #A6A097;
-  --hairline: #2E2A26;
-  --hairline-strong: #4A443D;
-  --terracotta: #DF7A58;
-  --terracotta-tint: #2F201B;
-  --slate: #78A9DB;
-  --slate-tint: #1B2530;
-  --stone: #A59A90;
-  --stone-soft: #7E746B;
-  --amber: #E0A83E;
-  --amber-tint: #2D2516;
-  --crimson: #E37070;
-  --crimson-tint: #2E1B1B;
-  --cta-bg: #EFECE6;
-  --cta-ink: #141312;
-  --focus: #DF7A58;
+  --bg-page: #0e1117;
+  --bg-surface: #151920;
+  --bg-surface-hover: #1b2029;
+  --bg-surface-selected: #222834;
+  --bg-night-band: #13171f;
+  --ink-primary: #f0f2f7;
+  --ink-body: #b9c0cd;
+  --ink-muted: #858fa1;
+  --hairline: rgba(225, 232, 255, 0.09);
+  --hairline-strong: rgba(225, 232, 255, 0.17);
+  --accent: #8c9bea;
+  --accent-soft: rgba(140, 155, 234, 0.14);
+  --accent-hover: rgba(140, 155, 234, 0.22);
+  --terracotta: #df7a58;
+  --terracotta-tint: rgba(223, 122, 88, 0.14);
+  --slate: #7aa2f7;
+  --slate-tint: rgba(122, 162, 247, 0.13);
+  --stone: #9aa4b5;
+  --stone-soft: #6e788a;
+  --amber: #e8c76b;
+  --amber-tint: rgba(251, 191, 36, 0.11);
+  --crimson: #f19aa5;
+  --crimson-tint: rgba(248, 113, 113, 0.11);
+  --cta-bg: rgba(140, 155, 234, 0.16);
+  --cta-ink: #c7d0f9;
+  --danger-cta-bg: #d95a67;
+  --danger-cta-ink: #0e1117;
+  --focus: #8c9bea;
 }
 
 :root[data-theme="light"] {
@@ -740,8 +769,8 @@ body.native-host .mast-top {
 }
 
 .subagent-cta:hover:not(:disabled) {
-  background: var(--terracotta);
-  color: #FAF8F4;
+  background: var(--accent-hover);
+  color: var(--ink-primary);
 }
 
 .cmd-list {
@@ -1444,6 +1473,9 @@ body.native-host .mast-top {
 }
 
 .job-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11.5px;
   font-weight: 600;
   padding: 1px 6px;
@@ -1452,11 +1484,33 @@ body.native-host .mast-top {
   color: var(--ink-body);
 }
 
+.job-state[data-state="queued"]::before,
+.job-state[data-state="starting"]::before,
+.job-state[data-state="sending"]::before,
+.job-state[data-state="running"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: queue-dot-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes queue-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 .job-state[data-state="running"],
 .job-state[data-state="sending"],
 .job-state[data-state="starting"] {
-  background: var(--terracotta-tint);
-  color: var(--terracotta);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.job-state[data-state="queued"] {
+  background: var(--accent-soft);
+  color: var(--ink-body);
 }
 
 .job-state[data-state="done"] {
@@ -1520,8 +1574,8 @@ body.native-host .mast-top {
 }
 
 .btn-recover:hover:not(:disabled) {
-  background: var(--terracotta);
-  color: #FAF8F4;
+  background: var(--accent-hover);
+  color: var(--ink-primary);
 }
 
 .btn-cancel {
@@ -1537,8 +1591,8 @@ body.native-host .mast-top {
 }
 
 .btn-confirm-danger {
-  background: var(--crimson);
-  color: #FAF8F4;
+  background: var(--danger-cta-bg);
+  color: var(--danger-cta-ink);
   font-size: 12px;
   font-weight: 600;
   padding: 4px 10px;
@@ -1547,8 +1601,8 @@ body.native-host .mast-top {
 
 .btn-confirm-danger:hover:not(:disabled) {
   opacity: 0.9;
-  background: var(--crimson);
-  color: #FAF8F4;
+  background: var(--danger-cta-bg);
+  color: var(--danger-cta-ink);
 }
 
 .empty-note {
@@ -3211,11 +3265,27 @@ body.native-host .mast-top {
       const partial = job.partial_answer || '';
       const errMsg = job.error_message || job.wait_reason || '';
 
+      const rawAttachments = (job.request && Array.isArray(job.request.attachments) && job.request.attachments.length)
+        ? job.request.attachments
+        : (Array.isArray(job.attachments) ? job.attachments : []);
+      const attachNames = rawAttachments.map((item) => {
+        const s = typeof item === 'string' ? item.trim() : ((item && (item.filename || item.path)) || '');
+        if (!s) return '';
+        const parts = String(s).split(/[\\/]/);
+        return parts[parts.length - 1] || s;
+      }).filter(Boolean);
+      const attachCount = Math.max(attachNames.length, Number(job.attachment_count) || 0);
+
       const accInfo = jobAccountInfo(job);
       const idBadges = [
         el('span', { class: 'job-state', 'data-state': jState, text: STATE_LABELS[jState] || jState }),
         el('span', { class: 'job-id', text: jid.slice(0, 12) }),
         accInfo ? el('span', { class: 'job-account-tag', title: accInfo.title, text: accInfo.label }) : null,
+        attachCount > 0 ? el('span', {
+          class: 'status-meta',
+          title: attachNames.length ? `附件：${attachNames.join('、')}` : null,
+          text: `${attachCount} 个附件`
+        }) : null,
         project ? el('span', { class: 'status-meta', text: project }) : null,
         actualModel ? el('span', { class: 'status-meta', text: actualModel }) : null,
         downgraded ? el('span', { class: 'downgrade-tag', text: 'MODEL_DOWNGRADED' }) : null
@@ -4556,6 +4626,319 @@ button:disabled {
   display: none;
 }
 
+/* Bot Studio-style Skin Switcher (zero DOM nested borders, flat surfaces) */
+.skin-trigger {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--ink-body);
+  padding: 2px 7px;
+  min-height: 24px;
+  border-radius: 5px;
+  background: transparent;
+}
+
+.skin-trigger:hover:not(:disabled),
+.skin-trigger[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.skin-menu {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 14px 10px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-surface-alt);
+}
+
+.skin-menu[hidden] {
+  display: none;
+}
+
+.skin-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  min-height: 0;
+  border: 0;
+  border-radius: 7px;
+  box-shadow: none;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.skin-option:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  color: var(--ink-primary);
+}
+
+.skin-option.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.skin-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.skin-option-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--ink-primary);
+}
+
+.skin-option.is-active .skin-option-label {
+  color: var(--accent-ink);
+}
+
+.skin-option-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: transparent;
+  flex: 0 0 auto;
+}
+
+.skin-option.is-active .skin-option-dot {
+  background: var(--accent);
+}
+
+.skin-option-desc {
+  font-size: 10.5px;
+  line-height: 1.32;
+  color: var(--ink-muted);
+}
+
+.skin-option.is-active .skin-option-desc {
+  color: var(--ink-body);
+}
+
+/* Skin: kimi (Kimi 极简 — quiet dot, numbered inline steps, airy reading surface) */
+:root[data-skin="kimi"] .progress-ring,
+:root[data-skin="kimi"] .header-progress,
+:root[data-skin="kimi"] .card-stream-bar {
+  display: none !important;
+}
+
+:root[data-skin="kimi"] .stepper {
+  counter-reset: kimi-step;
+  gap: 10px;
+  padding: 0 0 2px;
+}
+
+:root[data-skin="kimi"] .step-item {
+  flex: 0 0 auto !important;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 450;
+}
+
+:root[data-skin="kimi"] .step-item:not(:last-child)::after {
+  content: "·";
+  flex: 0 0 auto;
+  min-width: 0;
+  height: auto;
+  margin-left: 6px;
+  background: transparent;
+  color: var(--border-strong);
+  font-weight: 700;
+}
+
+:root[data-skin="kimi"] .step-dot {
+  display: none;
+}
+
+:root[data-skin="kimi"] .step-item::before {
+  counter-increment: kimi-step;
+  content: "0" counter(kimi-step);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+:root[data-skin="kimi"] .step-item.done,
+:root[data-skin="kimi"] .step-item.done::before {
+  color: var(--ok-fg);
+}
+
+:root[data-skin="kimi"] .step-item.current,
+:root[data-skin="kimi"] .step-item.current::before {
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+:root[data-skin="kimi"] .step-item.is-warn,
+:root[data-skin="kimi"] .step-item.is-warn::before {
+  color: var(--warn-fg);
+}
+
+:root[data-skin="kimi"] .step-item.is-error,
+:root[data-skin="kimi"] .step-item.is-error::before {
+  color: var(--danger-fg);
+}
+
+:root[data-skin="kimi"] .answer-box {
+  background: transparent;
+  border-radius: 0;
+  border-top: 1px solid var(--hairline);
+  padding: 9px 2px 2px;
+}
+
+/* Skin: rail (紧凑胶囊 — ultra-compact low-height bar for dense chats) */
+:root[data-skin="rail"] .card {
+  border-radius: 10px;
+}
+
+:root[data-skin="rail"] .progress-ring,
+:root[data-skin="rail"] .stepper,
+:root[data-skin="rail"] .meta-strip,
+:root[data-skin="rail"] .card-stream-bar {
+  display: none !important;
+}
+
+:root[data-skin="rail"] .card-head {
+  padding: 6px 12px;
+  gap: 4px 8px;
+}
+
+:root[data-skin="rail"] .header-progress {
+  height: 2px;
+}
+
+:root[data-skin="rail"] .card-inner {
+  padding: 6px 12px;
+  gap: 5px;
+}
+
+:root[data-skin="rail"] .strip[data-tone="active"] {
+  font-size: 11.5px;
+  padding: 0 0 0 7px;
+}
+
+:root[data-skin="rail"] .answer-box {
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+:root[data-skin="rail"] .answer-head {
+  margin-bottom: 3px;
+}
+
+:root[data-skin="rail"] .answer-pre {
+  font-size: 12.5px;
+  line-height: 1.44;
+}
+
+:root[data-skin="rail"] .answer-pre[data-collapsed="true"] {
+  -webkit-line-clamp: 2;
+}
+
+:root[data-skin="rail"] .action-bar {
+  padding: 5px 12px 6px;
+}
+
+:root[data-skin="rail"] .action-bar button {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+/* Skin: terminal (极客终端 — sharp radius, monospace telemetry ruler) */
+:root[data-skin="terminal"] .card {
+  border-radius: 5px;
+  font-family: var(--font-mono);
+}
+
+:root[data-skin="terminal"] .card-title,
+:root[data-skin="terminal"] .pill,
+:root[data-skin="terminal"] .meta-strip,
+:root[data-skin="terminal"] .strip,
+:root[data-skin="terminal"] .stepper,
+:root[data-skin="terminal"] .action-bar button,
+:root[data-skin="terminal"] .skin-trigger,
+:root[data-skin="terminal"] .skin-option-label,
+:root[data-skin="terminal"] .answer-label,
+:root[data-skin="terminal"] .copy-btn,
+:root[data-skin="terminal"] .mini-btn,
+:root[data-skin="terminal"] .health-k,
+:root[data-skin="terminal"] .health-v {
+  font-family: var(--font-mono);
+}
+
+:root[data-skin="terminal"] .card-title {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+:root[data-skin="terminal"] .pill,
+:root[data-skin="terminal"] .strip,
+:root[data-skin="terminal"] .answer-box,
+:root[data-skin="terminal"] .answer-empty,
+:root[data-skin="terminal"] .banner,
+:root[data-skin="terminal"] .health-grid,
+:root[data-skin="terminal"] .skin-option,
+:root[data-skin="terminal"] button {
+  border-radius: 3px;
+}
+
+:root[data-skin="terminal"] .header-progress-fill,
+:root[data-skin="terminal"] .header-progress.is-active .header-progress-fill::after,
+:root[data-skin="terminal"] .header-progress.is-indeterminate .header-progress-fill {
+  border-radius: 0;
+}
+
+:root[data-skin="terminal"] .stepper {
+  counter-reset: term-step;
+  gap: 6px;
+}
+
+:root[data-skin="terminal"] .step-dot {
+  display: none;
+}
+
+:root[data-skin="terminal"] .step-item::before {
+  counter-increment: term-step;
+  content: "[" counter(term-step) "]";
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+:root[data-skin="terminal"] .step-item.done::before {
+  content: "[✓]";
+  color: var(--ok-fg);
+}
+
+:root[data-skin="terminal"] .step-item.current::before {
+  content: "[>]";
+  color: var(--accent);
+}
+
+:root[data-skin="terminal"] .step-item.is-warn::before {
+  content: "[!]";
+  color: var(--warn-fg);
+}
+
+:root[data-skin="terminal"] .step-item.is-error::before {
+  content: "[×]";
+  color: var(--danger-fg);
+}
+
 /* Inner body container */
 .card-inner {
   padding: 10px 14px 12px;
@@ -4794,6 +5177,91 @@ button:disabled {
   display: none;
 }
 
+/* Generated Images Gallery (flat borderless surfaces, 4-skin aware) */
+.img-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.img-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface-alt);
+}
+
+.img-thumb {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+  border: 0;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-surface-hover);
+}
+
+.img-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.img-meta-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.img-meta-name {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--ink-primary);
+}
+
+:root[data-skin="rail"] .img-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+
+:root[data-skin="rail"] .img-thumb {
+  width: 44px;
+  height: 44px;
+  max-height: 44px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+}
+
+:root[data-skin="rail"] .img-meta-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+:root[data-skin="terminal"] .img-item,
+:root[data-skin="terminal"] .img-thumb {
+  border-radius: 3px;
+}
+
+:root[data-skin="kimi"] .img-item {
+  background: transparent;
+  border-top: 1px solid var(--hairline);
+  border-radius: 0;
+  padding: 8px 2px 2px;
+}
+
 /* Compact Health Strip / Usage / List Views */
 .health-grid {
   display: grid;
@@ -5028,7 +5496,19 @@ button:disabled {
   }
 }
 
+@media (max-width: 460px) {
+  .skin-menu {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 380px) {
+  .skin-prefix {
+    display: none;
+  }
+  .skin-menu {
+    padding: 7px 10px 8px;
+  }
   body {
     padding: 8px;
   }
@@ -5120,9 +5600,28 @@ button:disabled {
     <div class="head-right tabular">
       <span class="pill" id="card-state-pill">准备中</span>
       <span class="elapsed-txt" id="card-elapsed" hidden></span>
+      <button type="button" class="skin-trigger" id="btn-card-skin" aria-haspopup="menu" aria-expanded="false" aria-controls="card-skin-menu" aria-label="切换卡片皮肤"><span class="skin-prefix">皮肤 · </span>Studio</button>
       <button type="button" class="theme-btn" id="btn-card-theme" aria-label="切换浅色或深色主题">深色</button>
     </div>
   </header>
+  <div class="skin-menu" id="card-skin-menu" role="menu" aria-label="选择卡片皮肤" hidden>
+    <button type="button" class="skin-option is-active" role="menuitemradio" data-skin-option="studio" aria-checked="true">
+      <span class="skin-option-head"><span class="skin-option-label">Studio 经典</span><span class="skin-option-dot" aria-hidden="true"></span></span>
+      <span class="skin-option-desc">进度环与三步阶段</span>
+    </button>
+    <button type="button" class="skin-option" role="menuitemradio" data-skin-option="kimi" aria-checked="false">
+      <span class="skin-option-head"><span class="skin-option-label">Kimi 极简</span><span class="skin-option-dot" aria-hidden="true"></span></span>
+      <span class="skin-option-desc">编号进度与静谧阅读</span>
+    </button>
+    <button type="button" class="skin-option" role="menuitemradio" data-skin-option="rail" aria-checked="false">
+      <span class="skin-option-head"><span class="skin-option-label">紧凑胶囊</span><span class="skin-option-dot" aria-hidden="true"></span></span>
+      <span class="skin-option-desc">低高度条状，适合密集对话</span>
+    </button>
+    <button type="button" class="skin-option" role="menuitemradio" data-skin-option="terminal" aria-checked="false">
+      <span class="skin-option-head"><span class="skin-option-label">极客终端</span><span class="skin-option-dot" aria-hidden="true"></span></span>
+      <span class="skin-option-desc">等宽遥测标尺与锐利圆角</span>
+    </button>
+  </div>
   <div class="header-progress" id="card-header-progress" hidden aria-hidden="true">
     <span class="header-progress-fill" id="card-header-progress-fill"></span>
   </div>
@@ -5153,6 +5652,14 @@ button:disabled {
   'use strict';
 
   const APP_VERSION = window.__DOTCREW_VERSION__ || '0.2.4';
+  const INITIAL_SKIN = "/*__DOTCREW_CARD_INITIAL_SKIN__*/";
+  const VALID_SKINS = ['studio', 'kimi', 'rail', 'terminal'];
+  const SKIN_SHORT_LABELS = {
+    studio: 'Studio',
+    kimi: 'Kimi',
+    rail: '胶囊',
+    terminal: '终端'
+  };
   const POLL_INTERVAL_MS = 1200;
   const COLLAPSE_CHAR_THRESHOLD = 260;
   const COLLAPSE_LINE_THRESHOLD = 6;
@@ -5210,6 +5717,9 @@ button:disabled {
     hostConnected: false,
     hostDrivenTheme: false,
     themeOverride: null,
+    skin: 'studio',
+    skinLockedByUser: false,
+    skinMenuOpen: false,
     sizeQueued: false
   };
 
@@ -5365,6 +5875,140 @@ button:disabled {
       const target = effectiveTheme() === 'dark' ? 'light' : 'dark';
       state.themeOverride = (target === systemTheme()) ? null : target;
       applyTheme(state.themeOverride);
+    });
+  }
+
+  // --- Bot Studio-style 4-Skin Switcher ---
+  function normalizeSkin(raw) {
+    const k = String(raw || '').trim().toLowerCase();
+    return VALID_SKINS.includes(k) ? k : 'studio';
+  }
+
+  function readStoredSkin() {
+    try {
+      const v = window.localStorage.getItem('dotcrew.card.skin');
+      return VALID_SKINS.includes(v) ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStoredSkin(skin) {
+    try {
+      window.localStorage.setItem('dotcrew.card.skin', skin);
+    } catch {}
+  }
+
+  function syncSkinUI(skin) {
+    const btn = document.getElementById('btn-card-skin');
+    if (btn) {
+      btn.textContent = '';
+      btn.appendChild(el('span', { class: 'skin-prefix', text: '皮肤 · ' }));
+      btn.appendChild(document.createTextNode(SKIN_SHORT_LABELS[skin] || 'Studio'));
+    }
+    const opts = document.querySelectorAll('#card-skin-menu [data-skin-option]');
+    opts.forEach((opt) => {
+      const active = opt.getAttribute('data-skin-option') === skin;
+      opt.classList.toggle('is-active', active);
+      opt.setAttribute('aria-checked', active ? 'true' : 'false');
+    });
+  }
+
+  function persistSkinRemote(skin) {
+    if (isIframe && state.hostConnected) {
+      callHostRequest('tools/call', {
+        name: 'dotcrew_ui_action',
+        arguments: { action: 'set_card_skin', skin }
+      }).catch(() => {});
+      return;
+    }
+    if (isWebAPI) {
+      fetch('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_card_skin', skin })
+      }).catch(() => {});
+    }
+  }
+
+  function applySkin(rawSkin, opts) {
+    const skin = normalizeSkin(rawSkin);
+    const o = opts || {};
+    state.skin = skin;
+    document.documentElement.setAttribute('data-skin', skin);
+    syncSkinUI(skin);
+    if (o.userInitiated) {
+      state.skinLockedByUser = true;
+      writeStoredSkin(skin);
+    }
+    if (o.notifyServer) {
+      persistSkinRemote(skin);
+    }
+    if (state.kind !== 'loading' || document.getElementById('card-ring')) {
+      const dot = document.getElementById('card-dot');
+      const ring = document.getElementById('card-ring');
+      if (dot && ring) {
+        if (state.kind === 'job' && state.job) {
+          applyRingState(dot, ring, computeJobProgress(state.job).ring);
+        } else if (state.kind === 'loading') {
+          applyRingState(dot, ring, 'active');
+        } else if (state.kind === 'error') {
+          applyRingState(dot, ring, 'error');
+        }
+      }
+    }
+    scheduleReportSize();
+  }
+
+  function setSkinMenuOpen(open, restoreFocus) {
+    const btn = document.getElementById('btn-card-skin');
+    const menu = document.getElementById('card-skin-menu');
+    if (!btn || !menu) return;
+    state.skinMenuOpen = Boolean(open);
+    menu.hidden = !state.skinMenuOpen;
+    btn.setAttribute('aria-expanded', state.skinMenuOpen ? 'true' : 'false');
+    if (restoreFocus) btn.focus();
+    scheduleReportSize();
+  }
+
+  const skinBtn = document.getElementById('btn-card-skin');
+  const skinMenu = document.getElementById('card-skin-menu');
+  if (skinBtn && skinMenu) {
+    skinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setSkinMenuOpen(!state.skinMenuOpen, false);
+      if (state.skinMenuOpen) {
+        const activeOpt = skinMenu.querySelector(`[data-skin-option="${state.skin}"]`) || skinMenu.querySelector('[data-skin-option]');
+        if (activeOpt) activeOpt.focus();
+      }
+    });
+    skinMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opt = e.target && e.target.closest ? e.target.closest('[data-skin-option]') : null;
+      if (!opt) return;
+      const chosen = opt.getAttribute('data-skin-option');
+      applySkin(chosen, { userInitiated: true, notifyServer: true });
+      setSkinMenuOpen(false, true);
+    });
+    skinMenu.addEventListener('keydown', (e) => {
+      const items = Array.from(skinMenu.querySelectorAll('[data-skin-option]'));
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      }
+    });
+    document.addEventListener('click', () => {
+      if (state.skinMenuOpen) setSkinMenuOpen(false, false);
     });
   }
 
@@ -5731,6 +6375,9 @@ button:disabled {
   // --- Payload Normalization & Routing ---
   function ingestPayload(raw) {
     if (!raw || typeof raw !== 'object') return;
+    if (typeof raw.card_skin === 'string' && !state.skinLockedByUser) {
+      applySkin(raw.card_skin, { userInitiated: false, notifyServer: false });
+    }
 
     // 1. Wrapper from dotcrew_ui_action (job_status / recover_job / cancel_job)
     if (raw.job && typeof raw.job === 'object' && (raw.job.job_id || raw.job.id)) {
@@ -5938,7 +6585,11 @@ button:disabled {
 
   function applyRingState(dot, ring, mode) {
     if (!ring) return;
-    if (!mode) {
+    const toneMap = { active: 'active', complete: 'ready', review: 'warn', error: 'error' };
+    if (mode && toneMap[mode]) {
+      dot.setAttribute('data-tone', toneMap[mode]);
+    }
+    if (!mode || state.skin === 'kimi' || state.skin === 'rail') {
       ring.hidden = true;
       ring.className = 'progress-ring';
       dot.hidden = false;
@@ -5981,10 +6632,32 @@ button:disabled {
     return { mode: 'is-active', pct: 18, ring: 'active' };
   }
 
+  function isExpectImageJob(job) {
+    return Boolean(job && (job.expect_image || (job.request && job.request.expect_image)));
+  }
+
+  function formatByteSize(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatCaptureSource(src) {
+    const s = String(src || '').trim().toLowerCase();
+    if (s === 'download') return '原生下载';
+    if (s === 'window_crop') return '窗口精裁';
+    if (s === 'clipboard') return '剪贴板';
+    return s;
+  }
+
   function renderStepper(container, job) {
     if (!container) return;
     const st = (job && job.state) || 'queued';
-    const step2Label = (job && job.mode === 'chatgpt') ? '模型生成中' : 'Dot 生成中';
+    const expectImg = isExpectImageJob(job);
+    const step2Label = (job && job.mode === 'chatgpt')
+      ? (expectImg ? '模型生图中' : '模型生成中')
+      : (expectImg ? 'Dot 生图中' : 'Dot 生成中');
     let s1 = 'pending', s2 = 'pending', s3 = 'pending', s3Label = '结果就绪';
     if (st === 'queued' || st === 'starting' || st === 'sending') {
       s1 = 'current';
@@ -6234,6 +6907,8 @@ button:disabled {
           progMsg = `${stageTarget} 正在继续输入${suffix}`;
         } else if (bubbles > 0 || partialLen > 0) {
           progMsg = `正在接收回复${suffix}`;
+        } else if (isExpectImageJob(job)) {
+          progMsg = '正在生成图片，请稍候…';
         } else {
           progMsg = `等待 ${stageTarget} 首字回复…`;
         }
@@ -6268,6 +6943,61 @@ button:disabled {
       ui.noticeStrip.textContent = parts.join(' · ');
       ui.noticeStrip.setAttribute('data-tone', st === 'done' && job.model_downgraded ? 'warn' : 'error');
       ui.noticeStrip.hidden = false;
+    }
+
+    // Generated Images Gallery (or honest image_error warning)
+    const genImages = Array.isArray(job.images) ? job.images.filter((im) => im && typeof im === 'object') : [];
+    if (genImages.length > 0) {
+      const gallery = el('section', { class: 'img-gallery', 'aria-label': '生成图片' });
+      genImages.forEach((img, idx) => {
+        const previewData = typeof img.preview_data_url === 'string' && /^data:image\//i.test(img.preview_data_url)
+          ? img.preview_data_url
+          : '';
+        const webImgSrc = (!previewData && isWebAPI && job.job_id)
+          ? `/api/image?job_id=${encodeURIComponent(String(job.job_id))}&index=${idx}`
+          : '';
+        const thumbSrc = previewData || webImgSrc;
+        const fname = String(img.filename || `image-${idx + 1}.png`);
+        const metaParts = [];
+        const dims = (Number(img.width) > 0 && Number(img.height) > 0) ? `${img.width}×${img.height}` : '';
+        if (dims) metaParts.push(dims);
+        if (Number(img.size_bytes) > 0) metaParts.push(formatByteSize(img.size_bytes));
+        const srcLabel = formatCaptureSource(img.capture_source);
+        if (srcLabel) metaParts.push(srcLabel);
+        const copyPath = String(img.copied_to || img.path || '').trim();
+
+        const itemChildren = [];
+        if (thumbSrc) {
+          itemChildren.push(el('img', {
+            class: 'img-thumb',
+            src: thumbSrc,
+            alt: `生成图片：${fname}`,
+            loading: 'eager'
+          }));
+        }
+        itemChildren.push(el('div', { class: 'img-meta-row' }, [
+          el('div', { class: 'img-meta-text tabular' }, [
+            el('span', { class: 'img-meta-name', text: fname }),
+            metaParts.length ? el('span', { text: `· ${metaParts.join(' · ')}` }) : null
+          ]),
+          copyPath ? el('button', {
+            type: 'button',
+            class: 'copy-btn',
+            title: `复制图片路径：${copyPath}`,
+            'aria-label': `复制图片 ${fname} 的本地路径`,
+            text: '复制路径',
+            onclick: (ev) => copyRawText(ev.currentTarget, copyPath)
+          }) : null
+        ]));
+        gallery.appendChild(el('div', { class: 'img-item' }, itemChildren));
+      });
+      ui.bodyEl.appendChild(gallery);
+    } else if (typeof job.image_error === 'string' && job.image_error.trim()) {
+      ui.bodyEl.appendChild(el('div', {
+        class: 'strip',
+        'data-tone': 'warn',
+        text: `图片抓取未成功：${job.image_error.trim()}`
+      }));
     }
 
     // Answer or Partial Answer box
@@ -6325,10 +7055,12 @@ button:disabled {
         })
       ]);
       ui.bodyEl.appendChild(answerBox);
-    } else if (active) {
+    } else if (active && genImages.length === 0) {
       ui.bodyEl.appendChild(el('div', {
         class: 'answer-empty',
-        text: '任务已入队并在本机 ChatGPT.app 中处理，等待首段回复抵达…'
+        text: isExpectImageJob(job)
+          ? '任务已派发至本机 ChatGPT.app，等待生成图片返回…'
+          : '任务已入队并在本机 ChatGPT.app 中处理，等待首段回复抵达…'
       }));
     } else if (st === 'canceled') {
       ui.bodyEl.appendChild(el('div', {
@@ -6612,17 +7344,29 @@ button:disabled {
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.pendingCancel) {
-      state.pendingCancel = false;
-      render();
-      const cBtn = document.getElementById('btn-card-cancel');
-      if (cBtn) cBtn.focus();
+    if (e.key === 'Escape') {
+      if (state.skinMenuOpen) {
+        setSkinMenuOpen(false, true);
+        return;
+      }
+      if (state.pendingCancel) {
+        state.pendingCancel = false;
+        render();
+        const cBtn = document.getElementById('btn-card-cancel');
+        if (cBtn) cBtn.focus();
+      }
     }
   });
 
   window.__DOTCREW_CARD_UPDATE__ = (payload) => ingestPayload(payload);
 
   // Initial render
+  const initialSkin = (() => {
+    const serverSkin = normalizeSkin(window.__DOTCREW_INITIAL_SKIN__ || INITIAL_SKIN);
+    if (serverSkin !== 'studio' || isIframe) return serverSkin;
+    return readStoredSkin() || serverSkin;
+  })();
+  applySkin(initialSkin, { userInitiated: false, notifyServer: false });
   applyTheme(state.themeOverride);
   if (window.__DOTCREW_INITIAL_DATA__) {
     ingestPayload(window.__DOTCREW_INITIAL_DATA__);

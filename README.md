@@ -108,16 +108,18 @@ Antigravity (内嵌活卡片 ui://dotcrew/card.html + 总控台 ui://dotcrew/pan
 1. **`v0.2.4` 真闭环 Dot 异步多气泡等待与精准解析**：
    - 实时识别 Dot WebArea 中的输入中指示（`正在输入` / `is typing` / `正在思考`），自动将同一用户轮次下的连续多条助手气泡合并为完整正文（`\n\n` 分隔并去重），并在流式生成期间持续更新 `partial_answer`；
    - 针对 Dot 先回「收到，我先核对一下…」再后台补发正式报告的异步习惯，内置**静默窗口 + 短回执宽限期**，绝不把短确认气泡误判为最终完成；若后续气泡仍晚到，只读 `recover_answer` 也可安全补全已 `done` 任务的正文（绝不重发）；同步修复 Dot 任务卡片误污染 `active_model` 与 ChatGPT 代码块 `//` 单行注释丢失换行。
-2. **双 SEP-1865 MCP App 架构（内嵌活卡片仅绑 `submit` / `followup` + 总控台）+ Codex JSON 优雅降级**：
-   - **`ui://dotcrew/card.html`（对话内嵌活卡片，`scrollable: false`）**：**仅**绑定在 `submit` 与 `followup` 上。其余 7 个只读/查询/取消工具（`health_check`、`usage_limits`、`list_jobs`、`status`、`result_by_id`、`recover_answer`、`cancel_job`）返回纯结构化 JSON、不挂内嵌卡片，且模型不会主动调用 `health_check`。精简冷灰暗/亮活卡片对齐 Bot Studio 视觉并支持透明 iframe 嵌入，提供可点击复制的短任务 ID（零抖动原位反馈）、静默附件元数据、刷新同步时间戳、每 `2.5s` 自动轮询 `job_status`、只读复核、两步取消与一键打开总控台；
-   - **`ui://dotcrew/panel.html`（`aux_pane` 侧栏 & `global` 总控台）**：由 `open_dotcrew_panel` 与 `cadence_audit` 打开，展示 **AutoLoop 节奏复盘 A / B / C 三联视图**与 Subagent 锁定态总览；在 Codex CLI / Claude Code 等纯文本宿主上自动优雅降级为完整结构化 JSON。
+2. **双 SEP-1865 MCP App 架构（内嵌活卡片仅绑 `submit` / `followup` / `generate_image` + 总控台）+ Codex JSON 优雅降级**：
+   - **`ui://dotcrew/card.html`（对话内嵌活卡片，`scrollable: false`）**：**仅**绑定在 `submit`、`followup` 与 `generate_image` 上。其余 7 个只读/查询/取消工具（`health_check`、`usage_limits`、`list_jobs`、`status`、`result_by_id`、`recover_answer`、`cancel_job`）返回纯结构化 JSON、不挂内嵌卡片，且模型不会主动调用 `health_check`。冷灰暗/亮活卡片对齐 Bot Studio 视觉，支持透明 iframe 嵌入、**4 套可切换皮肤（`Studio` / `Kimi` / `紧凑胶囊` / `极客终端`）**、进度环与三步流程条、生图预览/路径复制、可点击复制的短任务 ID（零抖动原位反馈）、静默附件元数据、刷新同步时间戳、每 `1.2s` 自动轮询 `job_status`、只读复核、两步取消与一键打开总控台；
+   - **`ui://dotcrew/panel.html`（`aux_pane` 侧栏 & `global` 冷灰总控台）**：由 `open_dotcrew_panel` 与 `cadence_audit` 打开，统一 Bot Studio 冷灰深浅色系，展示 **AutoLoop 节奏复盘 A / B / C 三联视图**与 Subagent 锁定态总览；在 Codex CLI / Claude Code 等纯文本宿主上自动优雅降级为完整结构化 JSON。
 3. **原生附件支持（`attachments` / `--attach`）与安全硬拦截**：
-   - `submit` 与 `followup` 支持附带最多 **5 个本地 PNG / JPEG / WebP / GIF / PDF 文件**（单文件 ≤ 25 MB，CLI 支持重复 `--attach` / `--attachment`），在入队前严格拒绝符号链接、目录、空文件、越界路径与敏感文件名，失败时诚实报错、**绝不**静默退回纯文本发送。
+   - `submit`、`followup` 与 `generate_image` 支持附带最多 **5 个本地 PNG / JPEG / WebP / GIF / PDF 文件**（单文件 ≤ 25 MB，CLI 支持重复 `--attach` / `--attachment`），在入队前严格拒绝符号链接、目录、空文件、越界路径与敏感文件名，失败时诚实报错、**绝不**静默退回纯文本发送。`generate_image`（CLI `dotcrew generate-image`）默认走 `mode="chatgpt"` 省 Dot 额度，支持 `aspect_ratio` 与可选 `output_dir` 本地副本（绝不传给 ChatGPT），并可通过 `result_by_id(image_mode="file"|"preview"|"inline"|"none")` 返回元数据或 `<=768px`/原图 MCP 图片块。
 4. **通用多实例 Profile 锁定与逐任务账号来源标记（Mixed-Account Provenance）**：
    - 本机同时运行多个隔离 `ChatGPT.app` 实例时，可用 `dotcrew instances` 列出所有实例与 Profile，用 `dotcrew pin <profile_or_pid> --alias <name>` 跨重启持久锁定目标实例（或通过 `DOTCREW_TARGET_PROFILE` 环境变量单次覆盖），随时 `dotcrew unpin` 解除。
    - AutoLoop 与 Subagent 共享同一引擎与统一队列；每条新任务在入队与派发时记录真实的 `target_profile` / `target_alias`，混账号任务同队列展示克制来源标签并提供可选按账号筛选（历史旧记录保持未标记，绝不按当前全局锁定态反推篡改）。
 5. **丝滑后台体验、免费快道与常驻 Web 控制台**：
    - 延续 `v0.2.3` 派单自动后台唤醒 + 零闪烁 `AXValue` 优先直写、平静待机菜单栏与零术语界面、免费 **`GPT-6.2 Sol (Instant)` 快道（`dotcrew submit --sol`）**、0-Token `watch`、`unconfirmed` 绝不重发、草稿保护，以及内置 LaunchAgent 后台常驻（`dotcrew autostart on|off|status`，回环 Web 控制台 `http://127.0.0.1:3858` 与 `/card`）。
+6. **双向闭环协作（`Dot <-> AGY`）与防递归保护（`DOTCREW_SUBAGENT=1`）**：
+   - 外部 Agent 经 `DotCrew` 调用 Dot/ChatGPT，Dot 亦可经 `agy -p` / `agy-subagent` / `agy acp` 反向调度本地 AGY 执行工程任务；子会话设置 `DOTCREW_SUBAGENT=1` 后，`submit` / `followup` / `generate_image` 自动快拒返回 `recursion_blocked`（只读查询不受影响），彻底阻断无限互调。
 
 > **权限口径说明**：浏览器打开 `http://127.0.0.1:3858` 本身无需任何权限；在已授权终端/宿主内运行 `dotcrew web` 直接继承宿主辅助功能权限；独立运行 `DotCrew.app` 或开启 `dotcrew autostart on`（LaunchAgent）则需一次性授予 `DotCrew.app` 辅助功能权限（使用 `--sign-identity "Developer ID Application: ..."` 正式签名后跨版本升级永久有效）。
 

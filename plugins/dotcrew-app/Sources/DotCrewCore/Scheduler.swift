@@ -1,8 +1,11 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import Darwin
 import Foundation
+import ImageIO
 import SQLite3
+import UniformTypeIdentifiers
 
 // MARK: - JSON & Stderr Logging Helpers (NEVER touch stdout)
 
@@ -114,6 +117,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
   public let typingIndicatorActive: Bool?
   public let attachments: [String]?
   public let attachmentCount: Int?
+  public let images: [DotGeneratedImage]?
+  public let imageError: String?
+  public let expectImage: Bool?
   public let clientAction: ClientAction
   public let watchCommand: String?
   public let nextStep: String
@@ -152,6 +158,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     typingIndicatorActive: Bool? = nil,
     attachments: [String]? = nil,
     attachmentCount: Int? = nil,
+    images: [DotGeneratedImage]? = nil,
+    imageError: String? = nil,
+    expectImage: Bool? = nil,
     clientAction: ClientAction,
     watchCommand: String? = nil,
     nextStep: String
@@ -189,6 +198,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.typingIndicatorActive = typingIndicatorActive
     self.attachments = (attachments?.isEmpty == false) ? attachments : nil
     self.attachmentCount = attachmentCount ?? ((attachments?.isEmpty == false) ? attachments?.count : nil)
+    self.images = (images?.isEmpty == false) ? images : nil
+    self.imageError = imageError
+    self.expectImage = expectImage
     self.clientAction = clientAction
     self.watchCommand = watchCommand
     self.nextStep = nextStep
@@ -233,6 +245,10 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     self.attachments = (decodedAttachments?.isEmpty == false) ? decodedAttachments : nil
     let decodedAttachmentCount = try container.decodeIfPresent(Int.self, forKey: .attachmentCount)
     self.attachmentCount = decodedAttachmentCount ?? self.attachments?.count
+    let decodedImages = try container.decodeIfPresent([DotGeneratedImage].self, forKey: .images)
+    self.images = (decodedImages?.isEmpty == false) ? decodedImages : nil
+    self.imageError = try container.decodeIfPresent(String.self, forKey: .imageError)
+    self.expectImage = try container.decodeIfPresent(Bool.self, forKey: .expectImage)
     self.clientAction = try container.decode(ClientAction.self, forKey: .clientAction)
     self.watchCommand = try container.decodeIfPresent(String.self, forKey: .watchCommand)
     self.nextStep = try container.decode(String.self, forKey: .nextStep)
@@ -272,6 +288,9 @@ public struct DotJobResponse: Codable, Equatable, Sendable {
     case typingIndicatorActive = "typing_indicator_active"
     case attachments
     case attachmentCount = "attachment_count"
+    case images
+    case imageError = "image_error"
+    case expectImage = "expect_image"
     case clientAction = "client_action"
     case watchCommand = "watch_command"
     case nextStep = "next_step"
@@ -683,6 +702,7 @@ public final class DotCrewScheduler {
     var lastFingerprint: String?
     var baselineMessageCount: Int
     var baselineLastText: String?
+    var baselineImageCount: Int
     var lastObservedText: String?
     var quietSince: Double?
     var lastBubbleCount: Int
@@ -1221,6 +1241,7 @@ public final class DotCrewScheduler {
         lastFingerprint: nil,
         baselineMessageCount: sendResult.baselineMessageCount,
         baselineLastText: sendResult.baselineLastText,
+        baselineImageCount: sendResult.baselineImageCount,
         lastObservedText: nil,
         quietSince: nil,
         lastBubbleCount: 0,
@@ -1311,6 +1332,7 @@ public final class DotCrewScheduler {
       lastFingerprint: nil,
       baselineMessageCount: 0,
       baselineLastText: nil,
+      baselineImageCount: 0,
       lastObservedText: Self.nonEmpty(job.partialAnswer),
       quietSince: nil,
       lastBubbleCount: 0,
@@ -1341,11 +1363,20 @@ public final class DotCrewScheduler {
 
     let reply: DotReplySnapshot
     do {
-      reply = try driver.extractLatestReply(
-        conversation: job.conversation,
-        windowTitleHint: job.request.windowTitleHint,
-        pidHint: job.request.pidHint
-      )
+      if let axEngine = driver as? DotAXEngine, job.request.expectImage == true {
+        reply = try axEngine.extractLatestReply(
+          conversation: job.conversation,
+          expectImage: true,
+          windowTitleHint: job.request.windowTitleHint,
+          pidHint: job.request.pidHint
+        )
+      } else {
+        reply = try driver.extractLatestReply(
+          conversation: job.conversation,
+          windowTitleHint: job.request.windowTitleHint,
+          pidHint: job.request.pidHint
+        )
+      }
     } catch {
       let (code, message) = Self.extractError(error)
       let elapsed = now - tracker.startedAt
@@ -1537,6 +1568,30 @@ public final class DotCrewScheduler {
         conversation: reply.conversation ?? job.conversation,
         now: now
       )
+      if job.request.expectImage == true, let axEngine = driver as? DotAXEngine {
+        let imagesDir = paths.dataDir.appendingPathComponent("images", isDirectory: true)
+        let extracted = axEngine.extractGeneratedImages(
+          jobID: job.id,
+          baselineImageCount: tracker.baselineImageCount,
+          imagesDir: imagesDir,
+          outputDir: job.request.outputDir,
+          windowTitleHint: job.request.windowTitleHint,
+          pidHint: job.request.pidHint
+        )
+        let summary = extracted.images
+          .map { "\($0.filename) (\($0.width)x\($0.height), \($0.sizeBytes)B, \($0.captureSource))" }
+          .joined(separator: ", ")
+        DotCrewLogger.log(
+          "Job \(job.id) image extraction: count=\(extracted.images.count) error=\(extracted.imageError ?? "none") \(summary)",
+          toFile: paths.workerLog
+        )
+        _ = try? store.updateGeneratedImages(
+          jobId: job.id,
+          images: extracted.images.isEmpty ? nil : extracted.images,
+          imageError: extracted.imageError,
+          now: now
+        )
+      }
       recordTelemetry(
         jobID: job.id,
         bubbleCount: reply.bubbleCount > 0 ? reply.bubbleCount : nil,
@@ -1682,12 +1737,37 @@ public final class DotCrewService {
   public let settings: DotCrewSettings
   public let scheduler: DotCrewScheduler
   public let binaryName: String
+  public let environment: [String: String]
 
   private let clock: () -> Double
   private let probeCacheLock = NSLock()
   private var cachedProbeSnapshot: DotProbeSnapshot?
   private var cachedProbeAt: Double = 0
   private let probeCacheTTLSec: Double = 3.0
+
+  public static func isRecursionGuardActive(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Bool {
+    guard let raw = environment["DOTCREW_SUBAGENT"] else { return false }
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "1", "true", "yes", "on":
+      return true
+    default:
+      return false
+    }
+  }
+
+  public static func assertNotRecursiveDispatch(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws {
+    if isRecursionGuardActive(environment: environment) {
+      throw DotProblem(
+        "recursion_blocked",
+        message:
+          "Refusing to dispatch back to DotCrew while DOTCREW_SUBAGENT=1 is set (anti-recursion guard). Complete the task locally or use read-only query tools."
+      )
+    }
+  }
 
   public init(
     store: QueueStore,
@@ -1696,6 +1776,7 @@ public final class DotCrewService {
     settings: DotCrewSettings? = nil,
     scheduler: DotCrewScheduler? = nil,
     binaryName: String = DotCrewInfo.cliName,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) {
     let resolvedSettings = settings ?? DotCrewSettings.load(from: paths.settingsJSON)
@@ -1704,6 +1785,7 @@ public final class DotCrewService {
     self.paths = paths
     self.settings = resolvedSettings
     self.binaryName = binaryName
+    self.environment = environment
     self.clock = clock
     self.scheduler =
       scheduler
@@ -1721,6 +1803,7 @@ public final class DotCrewService {
     paths: DotCrewPaths = .current,
     settings: DotCrewSettings? = nil,
     binaryName: String = DotCrewInfo.cliName,
+    environment: [String: String] = ProcessInfo.processInfo.environment,
     clock: @escaping () -> Double = { Date().timeIntervalSince1970 }
   ) throws {
     try paths.ensureDataDir()
@@ -1731,6 +1814,7 @@ public final class DotCrewService {
       paths: paths,
       settings: settings,
       binaryName: binaryName,
+      environment: environment,
       clock: clock
     )
   }
@@ -1862,6 +1946,7 @@ public final class DotCrewService {
     allowFreeFallback: Bool = false,
     attachments: [String]? = nil
   ) throws -> DotJobResponse {
+    try Self.assertNotRecursiveDispatch(environment: environment)
     let cleanedPrompt = try validatePrompt(prompt)
     let resolvedTimeout = try validateTimeout(timeoutSec ?? settings.defaultTimeoutSec)
     let normalizedRequestID = try validateRequestID(requestID)
@@ -1992,6 +2077,7 @@ public final class DotCrewService {
     requestID: String? = nil,
     attachments: [String]? = nil
   ) throws -> DotJobResponse {
+    try Self.assertNotRecursiveDispatch(environment: environment)
     let trimmedJobID = jobID.trimmingCharacters(in: .whitespacesAndNewlines)
     try dotRequire(!trimmedJobID.isEmpty, "missing_job_id", message: "job_id is required.")
 
@@ -2129,6 +2215,244 @@ public final class DotCrewService {
     )
   }
 
+  // MARK: - 3b. generateImage
+
+  public func generateImage(
+    prompt: String,
+    mode: DotMode = .chatgpt,
+    model: String? = nil,
+    aspectRatio: String? = nil,
+    attachments: [String]? = nil,
+    outputDir: String? = nil,
+    allowFreeFallback: Bool = false,
+    timeoutSec: Int? = nil,
+    requestID: String? = nil,
+    windowTitleHint: String? = nil,
+    pidHint: Int32? = nil
+  ) throws -> DotJobResponse {
+    try Self.assertNotRecursiveDispatch(environment: environment)
+    let cleanedPrompt = try validatePrompt(prompt)
+    let resolvedTimeout = try validateTimeout(timeoutSec ?? settings.defaultTimeoutSec)
+    let normalizedRequestID = try validateRequestID(requestID)
+    let validatedAttachments = try DotAttachmentValidator.validate(attachments)
+    let normalizedAttachments = validatedAttachments.isEmpty ? nil : validatedAttachments.map(\.path)
+    let validatedAspectRatio = try DotImageContractValidator.validateAspectRatio(aspectRatio)
+    let validatedOutputDir = try DotImageContractValidator.validateOutputDir(outputDir)
+
+    if !validatedAttachments.isEmpty {
+      let meta = validatedAttachments.map { "\($0.filename) (\($0.sizeBytes)B)" }.joined(separator: ", ")
+      DotCrewLogger.log(
+        "Validated \(validatedAttachments.count) generate_image attachment(s): \(meta)",
+        toFile: paths.workerLog
+      )
+    }
+
+    let resolvedModel = Self.nonEmptyTrimmed(model) ?? Self.nonEmptyTrimmed(settings.defaultModel)
+    let resolvedWindowHint = Self.nonEmptyTrimmed(windowTitleHint)
+
+    let request = JobRequest(
+      prompt: cleanedPrompt,
+      mode: mode,
+      model: resolvedModel,
+      conversation: nil,
+      previous: nil,
+      project: nil,
+      timeoutSec: resolvedTimeout,
+      windowTitleHint: resolvedWindowHint,
+      pidHint: pidHint,
+      allowFreeFallback: allowFreeFallback,
+      attachments: normalizedAttachments,
+      expectImage: true,
+      aspectRatio: validatedAspectRatio,
+      outputDir: validatedOutputDir
+    )
+
+    if let key = normalizedRequestID, let existing = try store.findByDedup(key) {
+      let existingCanonical = try existing.request.canonicalJSON()
+      let incomingCanonical = try request.canonicalJSON()
+      if existingCanonical != incomingCanonical || existing.parent != nil {
+        throw DotProblem(
+          "request_id_conflict",
+          message: "Duplicate request_id '\(key)' conflicts with an existing job having a different payload."
+        )
+      }
+      if existing.state == .unconfirmed {
+        return makeJobResponse(
+          existing,
+          includeAnswer: false,
+          deduplicated: true,
+          resendBlocked: true
+        )
+      }
+      return makeJobResponse(
+        existing,
+        includeAnswer: false,
+        deduplicated: true,
+        resendBlocked: false
+      )
+    }
+
+    var fallbackHint = false
+    if let quota = scheduler.resolveQuotaForCheck(
+      windowTitleHint: resolvedWindowHint,
+      pidHint: pidHint
+    ) {
+      let resolution = DotPolicyEvaluator.evaluateQuotaPolicy(
+        quota: quota,
+        requestedModel: resolvedModel,
+        allowFreeFallback: allowFreeFallback
+      )
+      let deferCrossModeCheck = (quota.sourceMode != nil && quota.sourceMode != mode)
+      let deferLockedThreadFreshSol =
+        mode == .chatgpt
+        && QuotaDetector.isFreeTierInstantSlug(resolvedModel)
+        && quota.upgradeRequired
+        && quota.models.isEmpty
+        && (quota.activeModel == nil || quota.activeModel?.isEmpty == true)
+      if let block = resolution.block, !deferCrossModeCheck, !deferLockedThreadFreshSol {
+        let now = clock()
+        let pin = resolvedTargetPin()
+        let (enqueued, _) = try store.enqueueWithStatus(
+          request: request,
+          dedup: normalizedRequestID,
+          parent: nil,
+          now: now,
+          targetProfile: pin.profile,
+          targetAlias: pin.alias
+        )
+        let failed = try store.markError(
+          id: enqueued.id,
+          errorCode: block.errorCode,
+          errorMessage: block.errorMessage,
+          partialAnswer: nil,
+          now: now
+        )
+        return makeJobResponse(
+          failed,
+          includeAnswer: false,
+          quotaOverride: quota
+        )
+      }
+      fallbackHint = resolution.fallbackUsed
+    }
+
+    let pin = resolvedTargetPin()
+    let (job, deduped) = try store.enqueueWithStatus(
+      request: request,
+      dedup: normalizedRequestID,
+      parent: nil,
+      now: clock(),
+      targetProfile: pin.profile,
+      targetAlias: pin.alias
+    )
+    let resendBlocked = deduped && job.state == .unconfirmed
+    return makeJobResponse(
+      job,
+      includeAnswer: false,
+      deduplicated: deduped,
+      resendBlocked: resendBlocked,
+      fallbackOverride: fallbackHint
+    )
+  }
+
+  /// Safely reads and optionally downscales a local image file to PNG base64 for MCP `image` blocks.
+  /// Enforces regular-file (non-symlink) check and a strict 10 MB output cap.
+  public static func encodeImageForMCP(
+    at path: String,
+    maxDimension: Int?
+  ) -> (base64: String, mimeType: String, width: Int, height: Int)? {
+    let maxBytes = 10 * 1024 * 1024
+    var st = stat()
+    guard lstat(path, &st) == 0,
+      (st.st_mode & S_IFMT) == S_IFREG,
+      st.st_size > 0
+    else {
+      return nil
+    }
+    let url = URL(fileURLWithPath: path)
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+      return nil
+    }
+    let props = (CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]) ?? [:]
+    let origWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+    let origHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+    guard origWidth > 0 && origHeight > 0 else { return nil }
+
+    let uti = (CGImageSourceGetType(src) as String?) ?? ""
+    let isPNG = uti == UTType.png.identifier
+
+    if let maxDim = maxDimension, maxDim > 0, max(origWidth, origHeight) > maxDim {
+      let opts: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceThumbnailMaxPixelSize: maxDim,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+      ]
+      guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+        return nil
+      }
+      let outData = NSMutableData()
+      guard let dest = CGImageDestinationCreateWithData(
+        outData,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+      ) else {
+        return nil
+      }
+      CGImageDestinationAddImage(dest, thumb, nil)
+      guard CGImageDestinationFinalize(dest),
+        outData.length > 0,
+        outData.length <= maxBytes
+      else {
+        return nil
+      }
+      return (
+        base64: (outData as Data).base64EncodedString(),
+        mimeType: "image/png",
+        width: thumb.width,
+        height: thumb.height
+      )
+    }
+
+    if isPNG && Int64(st.st_size) <= Int64(maxBytes),
+      let rawData = try? Data(contentsOf: url),
+      rawData.count <= maxBytes
+    {
+      return (
+        base64: rawData.base64EncodedString(),
+        mimeType: "image/png",
+        width: origWidth,
+        height: origHeight
+      )
+    }
+
+    guard let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+      return nil
+    }
+    let outData = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(
+      outData,
+      UTType.png.identifier as CFString,
+      1,
+      nil
+    ) else {
+      return nil
+    }
+    CGImageDestinationAddImage(dest, cgImage, nil)
+    guard CGImageDestinationFinalize(dest),
+      outData.length > 0,
+      outData.length <= maxBytes
+    else {
+      return nil
+    }
+    return (
+      base64: (outData as Data).base64EncodedString(),
+      mimeType: "image/png",
+      width: cgImage.width,
+      height: cgImage.height
+    )
+  }
+
   // MARK: - 4. status
 
   public func status(jobID: String) throws -> DotJobResponse {
@@ -2141,13 +2465,15 @@ public final class DotCrewService {
   public func resultByID(
     jobID: String,
     waitSeconds: Int = 0,
+    imageMode: String = "file",
     isCancelled: () -> Bool = { false }
   ) throws -> DotJobResponse {
     let trimmedID = jobID.trimmingCharacters(in: .whitespacesAndNewlines)
+    let includeImages = imageMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "none"
     let clampedWait = Double(max(0, min(waitSeconds, 45)))
     if clampedWait <= 0 {
       let job = try store.requireJob(id: trimmedID)
-      return makeJobResponse(job, includeAnswer: true)
+      return makeJobResponse(job, includeAnswer: true, includeImages: includeImages)
     }
 
     let deadline = ProcessInfo.processInfo.systemUptime + clampedWait
@@ -2159,7 +2485,7 @@ public final class DotCrewService {
       let job = try store.requireJob(id: trimmedID)
       let nowMono = ProcessInfo.processInfo.systemUptime
       if !job.state.isActive || nowMono >= deadline {
-        return makeJobResponse(job, includeAnswer: true)
+        return makeJobResponse(job, includeAnswer: true, includeImages: includeImages)
       }
       let slice = max(0.02, min(0.25, deadline - nowMono))
       waiter.wait(seconds: slice)
@@ -2212,7 +2538,7 @@ public final class DotCrewService {
         requested: job.requestedModel,
         actual: effectiveModel
       )
-      let updated: JobRecord
+      var updated: JobRecord
       if job.state == .unconfirmed {
         updated = try store.markDone(
           id: job.id,
@@ -2238,6 +2564,29 @@ public final class DotCrewService {
         )
       } else {
         updated = job
+      }
+      if updated.state == .done
+        && updated.request.expectImage == true
+        && (updated.generatedImages?.isEmpty ?? true),
+        let axEngine = driver as? DotAXEngine
+      {
+        let imagesDir = paths.dataDir.appendingPathComponent("images", isDirectory: true)
+        let extracted = axEngine.extractGeneratedImages(
+          jobID: updated.id,
+          baselineImageCount: 0,
+          imagesDir: imagesDir,
+          outputDir: updated.request.outputDir,
+          windowTitleHint: updated.request.windowTitleHint,
+          pidHint: updated.request.pidHint
+        )
+        if let saved = try? store.updateGeneratedImages(
+          jobId: updated.id,
+          images: extracted.images.isEmpty ? nil : extracted.images,
+          imageError: extracted.imageError,
+          now: now
+        ) {
+          updated = saved
+        }
       }
       return makeJobResponse(
         updated,
@@ -2406,6 +2755,10 @@ public final class DotCrewService {
       return DotCrewSettings.load(from: paths.settingsJSON)
     }
     return settings
+  }
+
+  public func currentCardSkin() -> String {
+    DotCrewSettings.normalizeCardSkin(effectiveSettings().cardSkin)
   }
 
   public func cadenceAudit(
@@ -2773,6 +3126,7 @@ public final class DotCrewService {
         "action": "job_status",
         "job": try DotJSON.encodeObject(jobResp),
         "is_active": record.state.isActive,
+        "card_skin": currentCardSkin(),
         "captured_at": clock(),
       ]
       if let profile = jobResp.targetProfile {
@@ -2783,11 +3137,22 @@ public final class DotCrewService {
       }
       return result
 
+    case "set_card_skin":
+      let normalized = DotCrewSettings.normalizeCardSkin(Self.stringParam(params, "skin"))
+      var updated = effectiveSettings()
+      updated.cardSkin = normalized
+      try updated.save(to: paths.settingsJSON)
+      return [
+        "ok": true,
+        "action": "set_card_skin",
+        "card_skin": normalized,
+      ]
+
     default:
       throw DotProblem(
         "unsupported_ui_action",
         message:
-          "Unsupported dotcrew_ui_action '\(action)'. Use refresh, job_status, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history, wake_chatgpt, or request_accessibility."
+          "Unsupported dotcrew_ui_action '\(action)'. Use refresh, job_status, set_card_skin, switch_view_mode, switch_source, select_project, recover_job, cancel_job, clear_history, wake_chatgpt, or request_accessibility."
       )
     }
   }
@@ -3011,6 +3376,7 @@ public final class DotCrewService {
   private func makeJobResponse(
     _ job: JobRecord,
     includeAnswer: Bool,
+    includeImages: Bool = true,
     deduplicated: Bool = false,
     resendBlocked: Bool = false,
     recovered: Bool = false,
@@ -3143,6 +3509,9 @@ public final class DotCrewService {
       typingIndicatorActive: resolvedTypingIndicator,
       attachments: job.attachmentFilenames.isEmpty ? nil : job.attachmentFilenames,
       attachmentCount: job.attachmentCount > 0 ? job.attachmentCount : nil,
+      images: includeImages ? job.generatedImages : nil,
+      imageError: includeImages ? job.imageError : nil,
+      expectImage: job.request.expectImage,
       clientAction: action,
       watchCommand: watchCmd,
       nextStep: nextStep

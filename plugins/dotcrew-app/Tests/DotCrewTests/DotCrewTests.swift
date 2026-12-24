@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import SQLite3
+import UniformTypeIdentifiers
 import XCTest
 @testable import DotCrewCore
 
@@ -1052,7 +1055,7 @@ final class DotCrewTests: XCTestCase {
     )
     XCTAssertNotNil(try parseJSONObject(pingLine)["result"])
 
-    // 4. tools/list -> ALL 12 tools present with inputSchema + SEP-1865 _meta
+    // 4. tools/list -> ALL 13 tools present with inputSchema + SEP-1865 _meta
     let listLine = try XCTUnwrap(
       server.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
     )
@@ -1065,6 +1068,7 @@ final class DotCrewTests: XCTestCase {
       "health_check",
       "submit",
       "followup",
+      "generate_image",
       "status",
       "result_by_id",
       "recover_answer",
@@ -2928,7 +2932,7 @@ final class DotCrewTests: XCTestCase {
       guard let name = t["name"] as? String else { return nil }
       return (name, t)
     })
-    for name in ["submit", "followup"] {
+    for name in ["submit", "followup", "generate_image"] {
       let tool = try XCTUnwrap(toolsByName[name], "Missing tool \(name)")
       let uiMeta = try XCTUnwrap((tool["_meta"] as? [String: Any])?["ui"] as? [String: Any])
       XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html", "Tool \(name) must bind inline card")
@@ -2948,7 +2952,7 @@ final class DotCrewTests: XCTestCase {
       XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/panel.html")
     }
     XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Do NOT proactively call health_check"))
-    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Only submit and followup bind ui://dotcrew/card.html"))
+    XCTAssertTrue(DotCrewMCPServer.serverInstructions.contains("Only submit, followup, and generate_image bind ui://dotcrew/card.html"))
     let uiActionProps = try XCTUnwrap(
       (toolsByName["dotcrew_ui_action"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
     )
@@ -3104,6 +3108,17 @@ final class DotCrewTests: XCTestCase {
       let sensitiveURL = dir.appendingPathComponent(name)
       try Data([0x89, 0x50, 0x4E, 0x47]).write(to: sensitiveURL)
       expectInvalid([sensitiveURL.path], "Sensitive file \(name) must be rejected")
+    }
+
+    // Extensionless file gives clear "no file extension" message (not "extension '.'")
+    let noExtURL = dir.appendingPathComponent("hosts")
+    try Data("127.0.0.1 localhost\n".utf8).write(to: noExtURL)
+    XCTAssertThrowsError(try DotAttachmentValidator.validate([noExtURL.path])) { error in
+      let problem = error as? DotProblem
+      XCTAssertEqual(problem?.code, "invalid_attachment")
+      let msg = problem?.message ?? ""
+      XCTAssertTrue(msg.contains("no file extension"), "Unexpected message: \(msg)")
+      XCTAssertFalse(msg.contains("extension '.'"), "Should not emit empty-dot wording: \(msg)")
     }
   }
 
@@ -3361,5 +3376,527 @@ final class DotCrewTests: XCTestCase {
     XCTAssertFalse(html.localizedCaseInsensitiveContains("linear-gradient"))
     XCTAssertFalse(html.localizedCaseInsensitiveContains("radial-gradient"))
     XCTAssertFalse(html.localizedCaseInsensitiveContains("conic-gradient"))
+  }
+
+  // MARK: - 19. Round 6: Inline Card 4-Skin Persistence & MCP resources/read Injection
+
+  func testCardSkinNormalizationPersistenceAndMCPReadResourceInjection() throws {
+    // 1. Normalization contract
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin("studio"), "studio")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin(" KIMI "), "kimi")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin("Rail"), "rail")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin("TERMINAL"), "terminal")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin("unknown-skin"), "studio")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin("   "), "studio")
+    XCTAssertEqual(DotCrewSettings.normalizeCardSkin(nil), "studio")
+
+    // 2. Persist set_card_skin without clobbering target_profile / target_alias
+    let paths = try makeTempPaths(name: "card-skin-persistence")
+    var settings = DotCrewSettings.default
+    settings.targetProfile = "prof-otis"
+    settings.targetProfileAlias = "otis"
+    try settings.save(to: paths.settingsJSON)
+
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths, settings: settings)
+    let server = DotCrewMCPServer(service: service)
+
+    let setRes = try service.handleUIAction(action: "set_card_skin", params: ["skin": "rail"])
+    XCTAssertEqual(setRes["ok"] as? Bool, true)
+    XCTAssertEqual(setRes["card_skin"] as? String, "rail")
+    XCTAssertEqual(service.currentCardSkin(), "rail")
+
+    let reloaded = DotCrewSettings.load(from: paths.settingsJSON)
+    XCTAssertEqual(reloaded.cardSkin, "rail")
+    XCTAssertEqual(reloaded.targetProfile, "prof-otis")
+    XCTAssertEqual(reloaded.targetProfileAlias, "otis")
+
+    // 3. job_status carries persisted card_skin
+    let job = try service.submit(prompt: "Skin sync probe", mode: .dot)
+    let jsRes = try service.handleUIAction(action: "job_status", params: ["job_id": job.jobID])
+    XCTAssertEqual(jsRes["card_skin"] as? String, "rail")
+
+    // 4. tools/list exposes set_card_skin and skin enum
+    let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":601,"method":"tools/list"}"#))
+    let tools = try XCTUnwrap(
+      ((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]]
+    )
+    let uiAction = try XCTUnwrap(tools.first { ($0["name"] as? String) == "dotcrew_ui_action" })
+    let props = try XCTUnwrap((uiAction["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+    let actionEnum = try XCTUnwrap((props["action"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertTrue(actionEnum.contains("set_card_skin"))
+    let skinEnum = try XCTUnwrap((props["skin"] as? [String: Any])?["enum"] as? [String])
+    XCTAssertEqual(skinEnum, ["studio", "kimi", "rail", "terminal"])
+
+    // 5. MCP resources/read injects persisted skin with zero gradients and all 4 skins present
+    let readLine = try XCTUnwrap(
+      server.handleLine(
+        #"{"jsonrpc":"2.0","id":602,"method":"resources/read","params":{"uri":"ui://dotcrew/card.html"}}"#
+      )
+    )
+    let contents = try XCTUnwrap(
+      ((try parseJSONObject(readLine))["result"] as? [String: Any])?["contents"] as? [[String: Any]]
+    )
+    let html = try XCTUnwrap(contents.first?["text"] as? String)
+    XCTAssertTrue(html.contains(#"data-skin="rail""#))
+    XCTAssertTrue(html.contains(#"INITIAL_SKIN = "rail""#))
+    for skin in ["studio", "kimi", "rail", "terminal"] {
+      XCTAssertTrue(html.contains(skin), "card.html missing skin \(skin)")
+    }
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("linear-gradient"))
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("radial-gradient"))
+    XCTAssertFalse(html.localizedCaseInsensitiveContains("conic-gradient"))
+  }
+
+  // MARK: - 20. Round 7: Cool-Slate Observatory Alignment & Web Console /card Skin Sync
+
+  func testRound7CoolSlatePanelAndWebConsoleCardSkinSync() throws {
+    // 1. panel.html uses Bot Studio cool-slate dark surfaces and zero gradients / warm brown hexes
+    let panelHTML = MCPAppUI.renderStandaloneHTML()
+    XCTAssertTrue(panelHTML.contains("#0e1117"))
+    XCTAssertTrue(panelHTML.contains("#151920"))
+    XCTAssertFalse(panelHTML.localizedCaseInsensitiveContains("#141312"))
+    XCTAssertFalse(panelHTML.localizedCaseInsensitiveContains("#efece6"))
+    XCTAssertFalse(panelHTML.localizedCaseInsensitiveContains("linear-gradient"))
+    XCTAssertFalse(panelHTML.localizedCaseInsensitiveContains("radial-gradient"))
+    XCTAssertFalse(panelHTML.localizedCaseInsensitiveContains("conic-gradient"))
+
+    // 2. card.html web mode wires /api/action set_card_skin persistence
+    let webCardHTML = MCPAppUI.renderInlineCardHTML(webAPI: true)
+    XCTAssertTrue(webCardHTML.contains("/api/action"))
+    XCTAssertTrue(webCardHTML.contains("set_card_skin"))
+
+    // 3. DotCrewWebServer POST /api/action set_card_skin persists & GET /card injects skin
+    let paths = try makeTempPaths(name: "web-card-skin-sync")
+    var settings = DotCrewSettings.default
+    settings.targetProfile = "prof-otis"
+    settings.targetProfileAlias = "otis"
+    try settings.save(to: paths.settingsJSON)
+
+    let store = try QueueStore(paths: paths)
+    let service = DotCrewService(store: store, driver: MockDotAXDriver(), paths: paths, settings: settings)
+    let webServer = DotCrewWebServer(
+      service: service,
+      port: 0,
+      defaultReportPath: evidenceReportURL().path
+    )
+    let port = try webServer.start()
+    defer { webServer.stop() }
+
+    func sendHTTP(_ method: String, _ path: String, body: Data? = nil) throws -> (status: Int, body: Data) {
+      let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))
+      var req = URLRequest(url: url, timeoutInterval: 5.0)
+      req.httpMethod = method
+      if let body {
+        req.httpBody = body
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      }
+      final class Box: @unchecked Sendable {
+        var status = 0
+        var data = Data()
+        var err: Error?
+      }
+      let box = Box()
+      let sem = DispatchSemaphore(value: 0)
+      let session = URLSession(configuration: .ephemeral)
+      defer { session.invalidateAndCancel() }
+      session.dataTask(with: req) { data, resp, err in
+        box.data = data ?? Data()
+        box.status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        box.err = err
+        sem.signal()
+      }.resume()
+      XCTAssertEqual(sem.wait(timeout: .now() + 6.0), .success)
+      if let err = box.err { throw err }
+      return (box.status, box.data)
+    }
+
+    let payload = try JSONSerialization.data(withJSONObject: ["action": "set_card_skin", "skin": "rail"])
+    let postRes = try sendHTTP("POST", "/api/action", body: payload)
+    XCTAssertEqual(postRes.status, 200)
+    let postJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: postRes.body) as? [String: Any])
+    XCTAssertEqual(postJSON["ok"] as? Bool, true)
+    XCTAssertEqual(postJSON["card_skin"] as? String, "rail")
+
+    let reloaded = DotCrewSettings.load(from: paths.settingsJSON)
+    XCTAssertEqual(reloaded.cardSkin, "rail")
+    XCTAssertEqual(reloaded.targetProfile, "prof-otis")
+
+    let persistedCard = try sendHTTP("GET", "/card")
+    XCTAssertEqual(persistedCard.status, 200)
+    let persistedHTML = String(decoding: persistedCard.body, as: UTF8.self)
+    XCTAssertTrue(persistedHTML.contains(#"data-skin="rail""#))
+
+    let overrideCard = try sendHTTP("GET", "/card?skin=terminal")
+    XCTAssertEqual(overrideCard.status, 200)
+    let overrideHTML = String(decoding: overrideCard.body, as: UTF8.self)
+    XCTAssertTrue(overrideHTML.contains(#"data-skin="terminal""#))
+  }
+
+  // MARK: - 21. Round 8: generate_image, QueueStore v4, Validators, AX Helpers, result_by_id image_mode & /api/image
+
+  func testQueueStoreV4ImageMigrationAndGeneratedImagesRoundTrip() throws {
+    let paths = try makeTempPaths(name: "legacy-v3-image-migration")
+    try FileManager.default.createDirectory(
+      at: paths.dataDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+
+    // Create a pre-v4 SQLite jobs table WITHOUT images_json / image_error.
+    var db: OpaquePointer?
+    XCTAssertEqual(sqlite3_open_v2(paths.queueSQLite.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+    let legacySQL = """
+      CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        created REAL NOT NULL,
+        changed REAL NOT NULL,
+        state TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        conversation TEXT,
+        parent TEXT,
+        dedup TEXT UNIQUE,
+        answer TEXT,
+        partial_answer TEXT,
+        incomplete INTEGER NOT NULL DEFAULT 0,
+        requested_model TEXT,
+        actual_model TEXT,
+        fallback_used INTEGER NOT NULL DEFAULT 0,
+        model_downgraded INTEGER NOT NULL DEFAULT 0,
+        model_downgrade_reason TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        wait_reason TEXT,
+        commit_point_at REAL,
+        target_profile TEXT,
+        target_alias TEXT
+      );
+      INSERT INTO jobs (id, created, changed, state, request_json, answer, incomplete, fallback_used, model_downgraded)
+      VALUES ('legacy-v3-job', 1700000000, 1700000005, 'done', '{"prompt":"old","mode":"chatgpt","timeout_sec":120}', 'ok', 0, 0, 0);
+      PRAGMA user_version = 3;
+      """
+    XCTAssertEqual(sqlite3_exec(db, legacySQL, nil, nil, nil), SQLITE_OK)
+    sqlite3_close(db)
+
+    let store = try QueueStore(paths: paths)
+    let legacy = try store.requireJob(id: "legacy-v3-job")
+    XCTAssertNil(legacy.generatedImages)
+    XCTAssertNil(legacy.imageError)
+
+    let sample = DotGeneratedImage(
+      path: "/tmp/example/image-1.png",
+      filename: "image-1.png",
+      mimeType: "image/png",
+      width: 1024,
+      height: 768,
+      sizeBytes: 42000,
+      sha256: String(repeating: "a", count: 64),
+      captureSource: "download",
+      copiedTo: "/tmp/out/dotcrew-abc-1.png"
+    )
+    let updated = try store.updateGeneratedImages(
+      jobId: "legacy-v3-job",
+      images: [sample],
+      imageError: nil
+    )
+    XCTAssertEqual(updated.generatedImages, [sample])
+    XCTAssertNil(updated.imageError)
+
+    let reloaded = try QueueStore(paths: paths).requireJob(id: "legacy-v3-job")
+    XCTAssertEqual(reloaded.generatedImages, [sample])
+    XCTAssertNil(reloaded.imageError)
+
+    let withErr = try store.updateGeneratedImages(
+      jobId: "legacy-v3-job",
+      images: nil,
+      imageError: "no_generated_image_found"
+    )
+    XCTAssertNil(withErr.generatedImages)
+    XCTAssertEqual(withErr.imageError, "no_generated_image_found")
+  }
+
+  func testDotImageContractValidatorAndAXImageHelpers() throws {
+    let dir = try makeTempDir(name: "image-validator")
+    let outDir = dir.appendingPathComponent("output", isDirectory: true)
+    try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+    let symlinkOut = dir.appendingPathComponent("link-out")
+    try FileManager.default.createSymbolicLink(at: symlinkOut, withDestinationURL: outDir)
+    let fileInstead = dir.appendingPathComponent("not-a-dir.png")
+    try Data([0x89, 0x50, 0x4E, 0x47]).write(to: fileInstead)
+
+    // Aspect ratio validation
+    XCTAssertNil(try DotImageContractValidator.validateAspectRatio(nil))
+    XCTAssertEqual(try DotImageContractValidator.validateAspectRatio("16:9"), "16:9")
+    XCTAssertEqual(try DotImageContractValidator.validateAspectRatio(" 1:1 "), "1:1")
+    XCTAssertEqual(try DotImageContractValidator.validateAspectRatio("3:4"), "3:4")
+    for bad in ["0:9", "16:0", "bad", "1234:1", "16/9"] {
+      XCTAssertThrowsError(try DotImageContractValidator.validateAspectRatio(bad), bad) { err in
+        XCTAssertEqual((err as? DotProblem)?.code, "invalid_aspect_ratio")
+      }
+    }
+
+    // Output dir validation
+    XCTAssertNil(try DotImageContractValidator.validateOutputDir(nil))
+    let resolvedOut = try DotImageContractValidator.validateOutputDir(outDir.path)
+    XCTAssertNotNil(resolvedOut)
+    for badDir in [
+      dir.appendingPathComponent("missing").path,
+      symlinkOut.path,
+      fileInstead.path,
+      "/etc",
+      "/Users/example/.ssh",
+    ] {
+      XCTAssertThrowsError(try DotImageContractValidator.validateOutputDir(badDir), badDir) { err in
+        XCTAssertEqual((err as? DotProblem)?.code, "invalid_output_dir")
+      }
+    }
+
+    // Pure AX image helpers
+    XCTAssertTrue(DotAXEngine.isImageGeneratingText("Creating image..."))
+    XCTAssertTrue(DotAXEngine.isImageGeneratingText("正在生成图片"))
+    XCTAssertTrue(DotAXEngine.isImageGeneratingText("图片生成中"))
+    XCTAssertFalse(DotAXEngine.isImageGeneratingText("Here is a concise summary of Swift concurrency."))
+
+    XCTAssertTrue(DotAXEngine.isDownloadImageButtonLabel("Download image"))
+    XCTAssertTrue(DotAXEngine.isDownloadImageButtonLabel("下载图片"))
+    XCTAssertFalse(DotAXEngine.isDownloadImageButtonLabel("Download desktop app"))
+    XCTAssertFalse(DotAXEngine.isDownloadImageButtonLabel("Export PDF"))
+
+    XCTAssertTrue(DotAXEngine.isGeneratedImageCandidate(width: 512, height: 512))
+    XCTAssertTrue(DotAXEngine.isGeneratedImageCandidate(width: 128, height: 128))
+    XCTAssertFalse(DotAXEngine.isGeneratedImageCandidate(width: 48, height: 48))
+
+    // imageGenerationPrompt appends aspect ratio and never leaks outputDir
+    let sent = DotAXEngine.imageGenerationPrompt(basePrompt: "Draw a minimal cat", aspectRatio: "16:9")
+    XCTAssertTrue(sent.contains("Draw a minimal cat"))
+    XCTAssertTrue(sent.contains("16:9"))
+    XCTAssertFalse(sent.contains(outDir.path))
+  }
+
+  func testMCPGenerateImageSchemaResultByIDImageModesAndWebImageRoute() throws {
+    let paths = try makeTempPaths(name: "mcp-generate-image")
+    let store = try QueueStore(paths: paths)
+    let driver = MockDotAXDriver()
+    let service = DotCrewService(store: store, driver: driver, paths: paths)
+    let server = DotCrewMCPServer(service: service)
+
+    // 1. tools/list contract: 13 total (12 model + 1 app-only); only 3 dispatch tools bind card.html
+    let toolsLine = try XCTUnwrap(server.handleLine(#"{"jsonrpc":"2.0","id":701,"method":"tools/list"}"#))
+    let tools = try XCTUnwrap(
+      ((try parseJSONObject(toolsLine))["result"] as? [String: Any])?["tools"] as? [[String: Any]]
+    )
+    XCTAssertEqual(tools.count, 13)
+    let byName = Dictionary(uniqueKeysWithValues: tools.compactMap { t -> (String, [String: Any])? in
+      guard let n = t["name"] as? String else { return nil }
+      return (n, t)
+    })
+    for name in ["submit", "followup", "generate_image"] {
+      let uiMeta = try XCTUnwrap((byName[name]?["_meta"] as? [String: Any])?["ui"] as? [String: Any])
+      XCTAssertEqual(uiMeta["resourceUri"] as? String, "ui://dotcrew/card.html")
+    }
+    for name in ["health_check", "usage_limits", "list_jobs", "status", "result_by_id", "recover_answer", "cancel_job"] {
+      XCTAssertNil((byName[name]?["_meta"] as? [String: Any])?["ui"])
+    }
+    let genProps = try XCTUnwrap((byName["generate_image"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+    XCTAssertEqual((genProps["mode"] as? [String: Any])?["default"] as? String, "chatgpt")
+    XCTAssertNotNil(genProps["aspect_ratio"])
+    XCTAssertNotNil(genProps["output_dir"])
+    XCTAssertNotNil(genProps["attachments"])
+    let resProps = try XCTUnwrap((byName["result_by_id"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+    XCTAssertEqual((resProps["image_mode"] as? [String: Any])?["enum"] as? [String], ["file", "preview", "inline", "none"])
+
+    // 2. generate_image fail-fast on bad aspect_ratio / output_dir (0 DB rows)
+    for (reqID, args, expectedCode) in [
+      (702, ["prompt": "cat", "aspect_ratio": "bad"] as [String: Any], "invalid_aspect_ratio"),
+      (703, ["prompt": "cat", "output_dir": "/nonexistent_dotcrew_out_xyz"], "invalid_output_dir"),
+    ] {
+      let req: [String: Any] = ["jsonrpc": "2.0", "id": reqID, "method": "tools/call", "params": ["name": "generate_image", "arguments": args]]
+      let line = try XCTUnwrap(server.handleLine(try DotJSON.format(req, pretty: false)))
+      let result = try XCTUnwrap((try parseJSONObject(line))["result"] as? [String: Any])
+      XCTAssertEqual(result["isError"] as? Bool, true)
+      XCTAssertEqual((result["structuredContent"] as? [String: Any])?["error_code"] as? String, expectedCode)
+    }
+    XCTAssertEqual(try store.listJobs(limit: 10).count, 0)
+
+    // 3. Create a real 1200x800 PNG inside paths.dataDir/images/<jobID>/image-1.png
+    let job = try service.generateImage(prompt: "Minimalist studio icon", mode: .chatgpt, aspectRatio: "3:2")
+    let jobDir = paths.dataDir.appendingPathComponent("images/\(job.jobID)", isDirectory: true)
+    try FileManager.default.createDirectory(at: jobDir, withIntermediateDirectories: true)
+    let pngURL = jobDir.appendingPathComponent("image-1.png")
+
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = try XCTUnwrap(CGContext(
+      data: nil,
+      width: 1200,
+      height: 800,
+      bitsPerComponent: 8,
+      bytesPerRow: 0,
+      space: colorSpace,
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    ctx.setFillColor(red: 0.25, green: 0.41, blue: 0.85, alpha: 1.0)
+    ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+    let cgImage = try XCTUnwrap(ctx.makeImage())
+    let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(pngURL as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(dest, cgImage, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(dest))
+    let pngData = try Data(contentsOf: pngURL)
+
+    _ = try store.claimQueued(id: job.jobID)
+    _ = try store.markDone(id: job.jobID, answer: "Generated image ready")
+    let genImg = DotGeneratedImage(
+      path: pngURL.path,
+      filename: "image-1.png",
+      mimeType: "image/png",
+      width: 1200,
+      height: 800,
+      sizeBytes: Int64(pngData.count),
+      sha256: String(repeating: "b", count: 64),
+      captureSource: "window_crop",
+      copiedTo: nil
+    )
+    _ = try store.updateGeneratedImages(jobId: job.jobID, images: [genImg], imageError: nil)
+
+    func decodeImageDims(_ b64: String) throws -> (Int, Int) {
+      let data = try XCTUnwrap(Data(base64Encoded: b64))
+      let src = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+      let img = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+      return (img.width, img.height)
+    }
+    func callResult(_ id: Int, mode: String) throws -> ([String: Any], [[String: Any]]) {
+      let req: [String: Any] = [
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": ["name": "result_by_id", "arguments": ["job_id": job.jobID, "image_mode": mode]],
+      ]
+      let line = try XCTUnwrap(server.handleLine(try DotJSON.format(req, pretty: false)))
+      let res = try XCTUnwrap((try parseJSONObject(line))["result"] as? [String: Any])
+      let structured = try XCTUnwrap(res["structuredContent"] as? [String: Any])
+      let content = try XCTUnwrap(res["content"] as? [[String: Any]])
+      return (structured, content)
+    }
+
+    // file mode
+    let (fileStruct, fileContent) = try callResult(704, mode: "file")
+    XCTAssertEqual(fileContent.count, 1)
+    XCTAssertEqual((fileStruct["images"] as? [[String: Any]])?.count, 1)
+
+    // preview mode (<=768px)
+    let (_, prevContent) = try callResult(705, mode: "preview")
+    XCTAssertEqual(prevContent.count, 2)
+    XCTAssertEqual(prevContent[1]["type"] as? String, "image")
+    XCTAssertEqual(prevContent[1]["mimeType"] as? String, "image/png")
+    let prevDims = try decodeImageDims(try XCTUnwrap(prevContent[1]["data"] as? String))
+    XCTAssertLessThanOrEqual(max(prevDims.0, prevDims.1), 768)
+
+    // inline mode (full 1200x800)
+    let (_, inlContent) = try callResult(706, mode: "inline")
+    XCTAssertEqual(inlContent.count, 2)
+    let inlDims = try decodeImageDims(try XCTUnwrap(inlContent[1]["data"] as? String))
+    XCTAssertEqual(inlDims.0, 1200)
+    XCTAssertEqual(inlDims.1, 800)
+
+    // none mode
+    let (noneStruct, noneContent) = try callResult(707, mode: "none")
+    XCTAssertEqual(noneContent.count, 1)
+    XCTAssertNil(noneStruct["images"])
+
+    // 4. WebConsole GET /api/image security & serving
+    let webServer = DotCrewWebServer(
+      service: service,
+      port: 0,
+      defaultReportPath: evidenceReportURL().path
+    )
+    let port = try webServer.start()
+    defer { webServer.stop() }
+
+    func getHTTP(_ path: String) throws -> (status: Int, contentType: String?, body: Data) {
+      let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)\(path)"))
+      var req = URLRequest(url: url, timeoutInterval: 5.0)
+      req.httpMethod = "GET"
+      final class Box: @unchecked Sendable {
+        var status = 0
+        var contentType: String?
+        var data = Data()
+        var err: Error?
+      }
+      let box = Box()
+      let sem = DispatchSemaphore(value: 0)
+      let session = URLSession(configuration: .ephemeral)
+      defer { session.invalidateAndCancel() }
+      session.dataTask(with: req) { data, resp, err in
+        box.data = data ?? Data()
+        let http = resp as? HTTPURLResponse
+        box.status = http?.statusCode ?? 0
+        box.contentType = http?.value(forHTTPHeaderField: "Content-Type")
+        box.err = err
+        sem.signal()
+      }.resume()
+      XCTAssertEqual(sem.wait(timeout: .now() + 6.0), .success)
+      if let err = box.err { throw err }
+      return (box.status, box.contentType, box.data)
+    }
+
+    let okImg = try getHTTP("/api/image?job_id=\(job.jobID)&index=0")
+    XCTAssertEqual(okImg.status, 200)
+    XCTAssertEqual(okImg.contentType, "image/png")
+    XCTAssertEqual(okImg.body, pngData)
+
+    XCTAssertEqual(try getHTTP("/api/image?job_id=\(job.jobID)&index=5").status, 404)
+    XCTAssertEqual(try getHTTP("/api/image?job_id=nonexistent-job&index=0").status, 404)
+    XCTAssertEqual(try getHTTP("/api/image?job_id=\(job.jobID)&index=-1").status, 400)
+  }
+
+  // MARK: - 22. Round 9: DOTCREW_SUBAGENT=1 Anti-Recursion Guard
+
+  func testAntiRecursionGuardBlocksDispatchWhenDotCrewSubagentEnvSet() throws {
+    for truthy in ["1", "true", "TRUE", " yes ", "on"] {
+      XCTAssertTrue(DotCrewService.isRecursionGuardActive(environment: ["DOTCREW_SUBAGENT": truthy]))
+    }
+    for falsy in ["", "0", "false", "no", "off"] {
+      XCTAssertFalse(DotCrewService.isRecursionGuardActive(environment: ["DOTCREW_SUBAGENT": falsy]))
+    }
+    XCTAssertFalse(DotCrewService.isRecursionGuardActive(environment: [:]))
+
+    // 1. Blocked environments cause submit / followup / generateImage to fail fast before DB/AX
+    for val in ["1", "true", "yes", "on"] {
+      let paths = try makeTempPaths(name: "recursion-blocked-\(val)")
+      let store = try QueueStore(paths: paths)
+      let driver = MockDotAXDriver()
+      let service = DotCrewService(
+        store: store,
+        driver: driver,
+        paths: paths,
+        environment: ["DOTCREW_SUBAGENT": val]
+      )
+      XCTAssertThrowsError(try service.submit(prompt: "recurse")) { err in
+        XCTAssertEqual((err as? DotProblem)?.code, "recursion_blocked")
+      }
+      XCTAssertThrowsError(try service.followup(jobID: "parent-1", prompt: "recurse")) { err in
+        XCTAssertEqual((err as? DotProblem)?.code, "recursion_blocked")
+      }
+      XCTAssertThrowsError(try service.generateImage(prompt: "recurse")) { err in
+        XCTAssertEqual((err as? DotProblem)?.code, "recursion_blocked")
+      }
+      XCTAssertEqual(try store.listJobs(limit: 10).count, 0)
+      XCTAssertEqual(driver.sendCalls, 0)
+
+      // Read-only query tools remain unaffected
+      XCTAssertEqual(try service.listJobs(limit: 10).totalReturned, 0)
+      XCTAssertNoThrow(try service.healthCheck())
+    }
+
+    // 2. Unset / "0" / "false" allow normal enqueueing
+    for env in [[:], ["DOTCREW_SUBAGENT": "0"], ["DOTCREW_SUBAGENT": "false"]] {
+      let paths = try makeTempPaths(name: "recursion-allowed")
+      let store = try QueueStore(paths: paths)
+      let driver = MockDotAXDriver()
+      let service = DotCrewService(store: store, driver: driver, paths: paths, environment: env)
+      let job = try service.submit(prompt: "Normal task", mode: .chatgpt)
+      XCTAssertEqual(job.state, .queued)
+      XCTAssertEqual(try store.listJobs(limit: 10).count, 1)
+    }
   }
 }

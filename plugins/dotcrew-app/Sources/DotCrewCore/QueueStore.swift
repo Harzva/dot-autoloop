@@ -154,11 +154,13 @@ public final class QueueStore {
         wait_reason TEXT,
         commit_point_at REAL,
         target_profile TEXT,
-        target_alias TEXT
+        target_alias TEXT,
+        images_json TEXT,
+        image_error TEXT
       );
       """
     )
-    // Schema v2/v3 idempotent migrations for existing queue.sqlite DBs.
+    // Schema v2/v3/v4 idempotent migrations for existing queue.sqlite DBs.
     let existingCols = Set(
       (try queryLocked("PRAGMA table_info(jobs);")).compactMap { $0["name"] as? String }
     )
@@ -171,11 +173,17 @@ public final class QueueStore {
     if !existingCols.contains("target_alias") {
       try execLocked("ALTER TABLE jobs ADD COLUMN target_alias TEXT;")
     }
+    if !existingCols.contains("images_json") {
+      try execLocked("ALTER TABLE jobs ADD COLUMN images_json TEXT;")
+    }
+    if !existingCols.contains("image_error") {
+      try execLocked("ALTER TABLE jobs ADD COLUMN image_error TEXT;")
+    }
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_state_changed ON jobs(state, changed);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created);")
     try execLocked("CREATE INDEX IF NOT EXISTS idx_jobs_parent ON jobs(parent);")
-    try execLocked("PRAGMA user_version = 3;")
+    try execLocked("PRAGMA user_version = 4;")
   }
 
   public convenience init(paths: DotCrewPaths = .current) throws {
@@ -248,7 +256,9 @@ public final class QueueStore {
     waitReason: String? = nil,
     now: Double = Date().timeIntervalSince1970,
     targetProfile: String? = nil,
-    targetAlias: String? = nil
+    targetAlias: String? = nil,
+    generatedImages: [DotGeneratedImage]? = nil,
+    imageError: String? = nil
   ) throws -> JobRecord {
     try enqueueWithStatus(
       request: request,
@@ -258,7 +268,9 @@ public final class QueueStore {
       waitReason: waitReason,
       now: now,
       targetProfile: targetProfile,
-      targetAlias: targetAlias
+      targetAlias: targetAlias,
+      generatedImages: generatedImages,
+      imageError: imageError
     ).job
   }
 
@@ -270,7 +282,9 @@ public final class QueueStore {
     waitReason: String? = nil,
     now: Double = Date().timeIntervalSince1970,
     targetProfile: String? = nil,
-    targetAlias: String? = nil
+    targetAlias: String? = nil,
+    generatedImages: [DotGeneratedImage]? = nil,
+    imageError: String? = nil
   ) throws -> (job: JobRecord, deduplicated: Bool) {
     let canonicalRequest = try request.canonicalJSON()
     let normalizedDedup = Self.nonEmptyTrimmed(dedup)
@@ -280,6 +294,8 @@ public final class QueueStore {
     let initialWaitReason = Self.nonEmptyTrimmed(waitReason)
     let normalizedProfile = Self.nonEmptyTrimmed(targetProfile)
     let normalizedAlias = Self.nonEmptyTrimmed(targetAlias)
+    let encodedImages = try Self.encodeImagesJSON(generatedImages)
+    let normalizedImageError = Self.nonEmptyTrimmed(imageError)
     let jobID = Self.nonEmptyTrimmed(id) ?? UUID().uuidString.lowercased()
 
     let result: (job: JobRecord, deduplicated: Bool) = try withImmediateTransaction {
@@ -303,8 +319,8 @@ public final class QueueStore {
           id, created, changed, state, request_json, conversation, parent, dedup,
           answer, partial_answer, incomplete, requested_model, actual_model,
           fallback_used, model_downgraded, model_downgrade_reason, error_code, error_message,
-          wait_reason, commit_point_at, target_profile, target_alias
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL, ?, NULL, ?, ?)
+          wait_reason, commit_point_at, target_profile, target_alias, images_json, image_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, NULL, 0, 0, NULL, NULL, NULL, ?, NULL, ?, ?, ?, ?)
         """,
         [
           .text(jobID),
@@ -319,6 +335,8 @@ public final class QueueStore {
           Self.sqlText(initialWaitReason),
           Self.sqlText(normalizedProfile),
           Self.sqlText(normalizedAlias),
+          Self.sqlText(encodedImages),
+          Self.sqlText(normalizedImageError),
         ]
       )
       guard let createdRow = try queryLocked("SELECT * FROM jobs WHERE id = ? LIMIT 1", [.text(jobID)]).first else {
@@ -689,6 +707,40 @@ public final class QueueStore {
       return try requireJobLocked(id: id)
     }
     DotQueueNotify.postQueueChanged()
+    return updated
+  }
+
+  /// Updates persisted generated-image metadata (`images_json` / `image_error`) for a job.
+  @discardableResult
+  public func updateGeneratedImages(
+    jobId: String,
+    images: [DotGeneratedImage]?,
+    imageError: String?,
+    now: Double = Date().timeIntervalSince1970
+  ) throws -> JobRecord {
+    let encodedImages = try Self.encodeImagesJSON(images)
+    let normalizedError = Self.nonEmptyTrimmed(imageError)
+    let nextImages: [DotGeneratedImage]? = (images?.isEmpty == true) ? nil : images
+    let (updated, changed): (JobRecord, Bool) = try withImmediateTransaction {
+      let current = try requireJobLocked(id: jobId)
+      guard current.generatedImages != nextImages || current.imageError != normalizedError else {
+        return (current, false)
+      }
+      try execLocked(
+        """
+        UPDATE jobs
+        SET images_json = ?,
+            image_error = ?,
+            changed = ?
+        WHERE id = ?
+        """,
+        [Self.sqlText(encodedImages), Self.sqlText(normalizedError), .double(now), .text(jobId)]
+      )
+      return (try requireJobLocked(id: jobId), true)
+    }
+    if changed {
+      DotQueueNotify.postQueueChanged()
+    }
     return updated
   }
 
@@ -1161,8 +1213,28 @@ public final class QueueStore {
       waitReason: row["wait_reason"] as? String,
       commitPointAt: commitPoint,
       targetProfile: Self.nonEmptyTrimmed(row["target_profile"] as? String),
-      targetAlias: Self.nonEmptyTrimmed(row["target_alias"] as? String)
+      targetAlias: Self.nonEmptyTrimmed(row["target_alias"] as? String),
+      generatedImages: Self.decodeImagesJSON(row["images_json"] as? String),
+      imageError: Self.nonEmptyTrimmed(row["image_error"] as? String)
     )
+  }
+
+  private static func encodeImagesJSON(_ images: [DotGeneratedImage]?) throws -> String? {
+    guard let images, !images.isEmpty else { return nil }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let data = try encoder.encode(images)
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  private static func decodeImagesJSON(_ raw: String?) -> [DotGeneratedImage]? {
+    guard let text = nonEmptyTrimmed(raw),
+      let decoded = try? JSONDecoder().decode([DotGeneratedImage].self, from: Data(text.utf8)),
+      !decoded.isEmpty
+    else {
+      return nil
+    }
+    return decoded
   }
 
   private static func sqlText(_ value: String?) -> SQLValue {
