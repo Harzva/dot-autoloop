@@ -1,6 +1,6 @@
 # Spider 小蜘蛛 · 从一个文件夹开始
 
-[打开 Spider 场景](https://harzva.github.io/dot-autoloop/scenes.html#spider) · [查看原版的 48 个检查点](https://harzva.github.io/dot-autoloop/story.html#spider) · [下载完整工具包](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)
+[打开 Spider 场景](https://harzva.github.io/dot-autoloop/scenes.html#spider) · [独立仓库 Harzva/spidermap](https://github.com/Harzva/spidermap) · [查看原版的 48 个检查点](https://harzva.github.io/dot-autoloop/story.html#spider) · [下载完整工具包](https://github.com/Harzva/dot-autoloop/archive/refs/heads/main.zip)
 
 **上一次剪片的配乐，到底放在「制作中」还是「交付」？** 先让 Dot 把项目里的文件夹画出来。找对入口后，再决定要不要读里面的文件。
 
@@ -61,4 +61,4 @@ python3 -B plugins/spider/spider.py "你的资料目录" --depth 2 --limit 60 > 
 
 Harzva 的原版 Spider 在 2026 年 12 月 17 日 05:17:30 至 18 日 17:45:12 的 48 条记录里，目录卡从 **43,756 增至 45,343**，已检查首层的目录从 **19,247 增至 20,237**。一张目录卡只证明发现了一个目录。点开[实录时间线](https://harzva.github.io/dot-autoloop/story.html#spider)可查看每条记录。
 
-公开轻量版提取了按目录建图、限制范围和分批核对的方法。原版的多盘调度、历史数据库、常驻进程与私人目录图均未打包。
+完整多目录建图与轨迹验真版已独立开源在 **[Harzva/spidermap](https://github.com/Harzva/spidermap)**（纯 Python 3.9+ 标准库，含 `colony.py` 防塌缩调度、`directory_policy.py` 敏感目录排除与 `verify_folder_trail.py` 离线父子链验真）。本目录保留单文件轻量快照版供离线试用；原机私人目录图、历史数据库与运行实例均未打包。

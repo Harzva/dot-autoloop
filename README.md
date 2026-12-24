@@ -36,7 +36,7 @@ DotCrew
 │   ├── Codex      编程开发
 │   └── 其他智能体适配
 ├── Plugins        插件生态
-│   └── Spider     小蜘蛛知识地图（公开轻量版见 plugins/spider/）
+│   └── Spider     小蜘蛛知识地图（独立仓库 Harzva/spidermap；轻量版内置 plugins/spider/）
 ├── Scenarios      12 个可复用场景库
 ├── Handoff        跨账号交接
 ├── Observatory    可视化观测
@@ -79,7 +79,7 @@ Dot 自身执行    CodeBuddy        Codex         本地工具
 | 团队协作 | [从记录写周报](https://harzva.github.io/dot-autoloop/scenes.html#weekly) | [验收清单复查](https://harzva.github.io/dot-autoloop/scenes.html#review) | [换账号接着做](https://harzva.github.io/dot-autoloop/scenes.html#handoff) |
 
 - **自己做一个场景。** 点[自建场景](https://harzva.github.io/dot-autoloop/scenes.html#create)，填四项就能下载并分享模板。也可以把现有场景改成自己的。[看贡献指南](scenes/README.md)
-- **想看自己的目录树。** 公开版 [Spider 轻量插件](plugins/spider/README.md)就在本仓库 `plugins/spider/` 目录下（原版多盘小蜘蛛为本机私有项目，未单独开源），可在本地生成可折叠目录图；直接复制指令不需要装 Python。
+- **想看自己的目录树。** 小蜘蛛已独立开源在 [Harzva/spidermap](https://github.com/Harzva/spidermap)（多目录分批建图 + 轨迹验真，不含私人目录数据）；本仓库 [plugins/spider](plugins/spider/README.md) 仍保留单文件轻量版供离线快照试用，直接复制指令不需要装 Python。
 
 ## 真实项目实录
 
